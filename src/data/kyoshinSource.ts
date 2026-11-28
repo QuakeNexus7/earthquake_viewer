@@ -6,7 +6,8 @@ export const KYOSHIN_POINTS = pointsJson as KyoshinPoint[];
 export const KYOSHIN_TABLE = colorMap as ColorRow[];
 export const kyoshinColor = (v: number) => intensityToRgb(v, KYOSHIN_TABLE);
 const LOOKUP = buildLookup(colorMap as ColorRow[]);
-const BASE = window.kmoni
+const WORKER = 'https://kyoshin-proxy.nikonikosouta0713.workers.dev/?path=';
+const BASE = '/data/map_img/RealTimeImg/jma_s';
   ? 'http://www.kmoni.bosai.go.jp/data/map_img/RealTimeImg/jma_s'
   : '/kmoni/data/map_img/RealTimeImg/jma_s';
 const DELAY_SEC = 3;
@@ -19,7 +20,10 @@ export function frameUrl(unixMs: number): string {
   const d = new Date(unixMs + 9 * 3600 * 1000);
   const date = `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}`;
   const time = `${date}${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}${p2(d.getUTCSeconds())}`;
-  return `${BASE}/${date}/${time}.jma_s.gif`;
+  const path = `${BASE}/${date}/${time}.jma_s.gif`;
+  if (window.kmoni) return `http://www.kmoni.bosai.go.jp${path}`;
+  if (import.meta.env.DEV) return `/kmoni${path}`;
+  return WORKER + encodeURIComponent(path);
 }
 async function fetchBytes(url: string): Promise<ArrayBuffer | null> {
   try {
