@@ -1,0 +1,654 @@
+import { useEffect, useRef, useState } from 'react';
+import { JAPAN_BOX, JAPAN_CENTER, MAX_ZOOM, MIN_ZOOM, latLonToSvg } from '../map/projection';
+import { MapCanvas } from './MapCanvas';
+import type { Point } from '../map/projection';
+import { INTENSITY_COLORS, intensityLabel } from '../constants/colors';
+import { destinationPointKm } from '../geo';
+import { hasNewBox } from '../calc/shakeGrid';
+import type { ShakeBox } from '../calc/shakeGrid';
+import { loadAreaLevel } from '../map/areaMap';
+import type { Station } from '../types/quake';
+const SCALE = 0.0002834890929689943;
+const DEFAULT_PADDING = 40;
+const DEFAULT_MIN_SPAN_KM = 200;
+export interface QuakeOverlay {
+  id?: string;
+  maxIntensityValue?: number;
+  latDeg: number;
+  lonDeg: number;
+  pRadiusKm: number | null;
+  sRadiusKm: number | null;
+  stations: Station[];
+  faultLine?: [
+    number,
+    number
+  ][];
+  elapsedSec?: number | null;
+  wavesEnded?: boolean;
+}
+interface Props {
+  zoom: number;
+  center: Point;
+  onCenterChange: (c: Point) => void;
+  onFit: (zoom: number, center: Point) => void;
+  fitToken: number;
+  shakeFitToken?: number;
+  homeToken?: number;
+  autoFit?: boolean;
+  animateFit?: boolean;
+  fitPaddingPx?: number;
+  minFitSpanKm?: number;
+  quakes: QuakeOverlay[];
+  onMapReady?: (ok: boolean) => void;
+  kyoshinDots?: {
+    id: string;
+    latitudeDeg: number;
+    longitudeDeg: number;
+    value: number;
+  }[];
+  shakeBoxes?: ShakeBox[];
+  highlightPrefs?: string[];
+  areaIntensities?: Record<string, number>;
+  forecastAreas?: Record<string, number>;
+  idleQuake?: {
+    id: string;
+    latitudeDeg: number;
+    longitudeDeg: number;
+  } | null;
+  focusEventId?: string | null;
+  tsunamiCoasts?: Record<string, number>;
+}
+const TSUNAMI_LEGEND: Record<number, {
+  label: string;
+  bg: string;
+  fg: string;
+}> = {
+  3: { label: '大津波警報', bg: '#C800FF', fg: '#FFFFFF' },
+  2: { label: '津波警報', bg: '#FF2800', fg: '#FFFFFF' },
+  1: { label: '津波注意報', bg: '#FFE600', fg: '#000000' },
+  0: { label: '津波予報', bg: '#0090FF', fg: '#FFFFFF' },
+};
+const boxTone = (v: number) => {
+  const label = intensityLabel(v);
+  return { label, ...(INTENSITY_COLORS[label] ?? INTENSITY_COLORS['1']) };
+};
+const casing = (tone: {
+  fg: string;
+}) => (tone.fg === '#FFFFFF' ? '#FFFFFF' : '#000000');
+const clampCenterToJapan = (c: Point, vw: number, vh: number): Point => ({
+  x: Math.min(Math.max(c.x, JAPAN_CENTER.x - JAPAN_BOX.width / 2 - vw / 2), JAPAN_CENTER.x + JAPAN_BOX.width / 2 + vw / 2),
+  y: Math.min(Math.max(c.y, JAPAN_CENTER.y - JAPAN_BOX.height / 2 - vh / 2), JAPAN_CENTER.y + JAPAN_BOX.height / 2 + vh / 2),
+});
+const textWidth = (t: string) => Array.from(t).reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 15 : 9), 14);
+const boxDetail = (b: ShakeBox) => `| ${b.stationCount}点${b.plumValue !== undefined ? ` | PLUM ${b.plumValue.toFixed(1)}` : ''}`;
+const BADGE_H = 26;
+const BADGE_STEP = 32;
+export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFitToken = 0, homeToken = 0, autoFit = false, animateFit = true, fitPaddingPx = DEFAULT_PADDING, minFitSpanKm = DEFAULT_MIN_SPAN_KM, quakes, onMapReady, kyoshinDots = [], shakeBoxes = [], highlightPrefs = [], areaIntensities, forecastAreas, focusEventId, tsunamiCoasts, idleQuake = null }: Props) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const tsunamiOn = !!tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0;
+  const [size, setSize] = useState({ w: 1190, h: 912 });
+  const drag = useRef<{
+    sx: number;
+    sy: number;
+    c: Point;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el)
+      return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+  const s0 = Math.min((size.w - DEFAULT_PADDING * 2) / JAPAN_BOX.width, (size.h - DEFAULT_PADDING * 2) / JAPAN_BOX.height);
+  const s = s0 * Math.pow(2, zoom - 7);
+  const vw = size.w / s;
+  const vh = size.h / s;
+  const vx = center.x - vw / 2;
+  const vy = center.y - vh / 2;
+  const toPx = (p: Point) => ({ x: (p.x - vx) * s, y: (p.y - vy) * s });
+  const wavePoints = (latDeg: number, lonDeg: number, radiusKm: number) => {
+    const pts: string[] = [];
+    for (let bearing = 0; bearing < 360; bearing += 5) {
+      const d = destinationPointKm(latDeg, lonDeg, bearing, radiusKm);
+      const p = toPx(latLonToSvg(d.lat, d.lon));
+      pts.push(`${p.x},${p.y}`);
+    }
+    return pts.join(' ');
+  };
+  const labelPlacements = (() => {
+    const placed: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }[] = [];
+    return shakeBoxes.map((b) => {
+      const tl = toPx(latLonToSvg(b.latMax, b.lonMin));
+      const tone = boxTone(b.maxValue);
+      const w1 = textWidth(`震度${tone.label}`);
+      const w2 = textWidth(boxDetail(b));
+      const w = w1 + w2;
+      const x = Math.min(Math.max(tl.x, 0), Math.max(size.w - w - 2, 0));
+      const base = tl.y - 30 < 2 ? tl.y + 4 : tl.y - 30;
+      let ly = base;
+      const hits = (y: number) => placed.some((q) => x < q.x + q.w && q.x < x + w && y < q.y + q.h && q.y < y + BADGE_H);
+      while (hits(ly) && ly < size.h - BADGE_H - 4)
+        ly += BADGE_STEP;
+      placed.push({ x, y: ly, w, h: BADGE_H });
+      return { b, tone, tl, x, ly, w1, w2, shifted: ly !== base };
+    });
+  })();
+  const minSpanSvg = minFitSpanKm * 1000 * SCALE;
+  const latest = useRef({ quakes, s0, size, onFit, shakeBoxes, view: { vx, vy, vw, vh }, padding: fitPaddingPx, minSpanSvg, animateFit });
+  latest.current = { quakes, s0, size, onFit, shakeBoxes, view: { vx, vy, vw, vh }, padding: fitPaddingPx, minSpanSvg, animateFit };
+  const goalRef = useRef<{
+    z: number;
+    c: Point;
+  } | null>(null);
+  const rafRef = useRef(0);
+  const lastOutRef = useRef(0);
+  const cancelAnim = () => {
+    if (rafRef.current)
+      cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    goalRef.current = null;
+  };
+  useEffect(() => cancelAnim, []);
+  const startChase = () => {
+    if (rafRef.current)
+      return;
+    const tick = () => {
+      rafRef.current = 0;
+      const goal = goalRef.current;
+      if (!goal)
+        return;
+      const v = view.current;
+      const dz = goal.z - v.zoom;
+      const dx = goal.c.x - v.center.x, dy = goal.c.y - v.center.y;
+      const shiftPx = Math.hypot(dx * v.s, dy * v.s);
+      if (Math.abs(dz) < 0.02 && shiftPx < 2) {
+        latest.current.onFit(goal.z, goal.c);
+        goalRef.current = null;
+        return;
+      }
+      let k: number;
+      if (dz < -0.02)
+        k = 0.22;
+      else if (dz > 0.02) {
+        if (performance.now() - lastOutRef.current < 3000) {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+        k = 0.07;
+      }
+      else
+        k = 0.12;
+      latest.current.onFit(v.zoom + dz * k, { x: v.center.x + dx * k, y: v.center.y + dy * k });
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+  const setGoal = (z: number, c: Point) => {
+    const gz = Math.round(z / 0.25) * 0.25;
+    const cur = view.current;
+    const base = goalRef.current ?? { z: cur.zoom, c: cur.center };
+    const shiftPx = Math.hypot((c.x - base.c.x) * cur.s, (c.y - base.c.y) * cur.s);
+    if (Math.abs(gz - base.z) < 0.15 && shiftPx < Math.min(cur.size.w, cur.size.h) * 0.05)
+      return;
+    if (gz < cur.zoom - 0.02)
+      lastOutRef.current = performance.now();
+    goalRef.current = { z: gz, c };
+    startChase();
+  };
+  const computeFit = (minX: number, maxX: number, minY: number, maxY: number) => {
+    const { s0: base, size: sz, padding, minSpanSvg: minSpan } = latest.current;
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    const spanX = Math.max(maxX - minX, minSpan), spanY = Math.max(maxY - minY, minSpan);
+    const pad = Math.min(180, Math.max(padding, Math.round(0.15 * Math.min(sz.w, sz.h))));
+    const sFit = Math.min((sz.w - pad * 2) / spanX, (sz.h - pad * 2) / spanY);
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, 7 + Math.log2(sFit / base)));
+    return { z, c: { x: cx, y: cy } };
+  };
+  type FitKind = 'EEW' | 'SHAKE' | 'TSUNAMI_ALERT' | 'TSUNAMI_LOW' | 'LAST' | 'HOME';
+  const FIT_PRIO: Record<FitKind, number> = { HOME: 0, LAST: 1, TSUNAMI_LOW: 2, SHAKE: 3, EEW: 4, TSUNAMI_ALERT: 5 };
+  const IDLE_ZOOM_KM = 25;
+  const FIT_PRIORITY_WINDOW_MS = 10000;
+  const FIT_MANUAL_HOLD_MS = 15000;
+  const FIT_RADIUS_CAP_KM = 300;
+  const FIT_S_FOLLOW_CAP_KM = 600;
+  const SMALL_QUAKE_MAX = 4.5;
+  const lastFitRef = useRef<{
+    prio: number;
+    kind: FitKind | null;
+    at: number;
+  }>({ prio: -1, kind: null, at: 0 });
+  const manualHoldRef = useRef(0);
+  const idleRef = useRef(idleQuake);
+  idleRef.current = idleQuake;
+  const prevShakeRef = useRef(false);
+  const trackedRef = useRef<{
+    id: string;
+    score: number;
+  } | null>(null);
+  const tsunamiAlertRef = useRef(false);
+  const [trackUi, setTrackUi] = useState<{
+    kind: FitKind | null;
+    holdUntil: number;
+  }>({ kind: null, holdUntil: 0 });
+  const requestFit = (kind: FitKind, minX: number, maxX: number, minY: number, maxY: number, zoomOutOnly = false): boolean => {
+    const now = performance.now();
+    const prio = FIT_PRIO[kind];;
+    if (now < manualHoldRef.current && prio < FIT_PRIO.EEW)
+      return false;
+    if (tsunamiAlertRef.current && kind === 'SHAKE')
+      return false;
+    const last = lastFitRef.current;
+    if (now - last.at < FIT_PRIORITY_WINDOW_MS && (prio < last.prio || (prio === last.prio && kind !== last.kind)))
+      return false;
+    const target = computeFit(minX, maxX, minY, maxY);
+    if (zoomOutOnly && target.z >= view.current.zoom - 0.01)
+      return false;
+    if (latest.current.animateFit)
+      setGoal(target.z, target.c);
+    else
+      latest.current.onFit(target.z, target.c);
+    lastFitRef.current = { prio, kind, at: now };
+    setTrackUi({ kind, holdUntil: manualHoldRef.current });
+    return true;
+  };
+  const idleKey = `${idleQuake?.id ?? ''}|${areaIntensities ? Object.keys(areaIntensities).sort().join('|') : ''}`;
+  const idleKeyRef = useRef(idleKey);
+  idleKeyRef.current = idleKey;
+  const fitIdleArea = (): void => {
+    if (!autoFit || latest.current.quakes.length > 0 || latest.current.shakeBoxes.length > 0)
+      return;
+    if (tsunamiAlertRef.current)
+      return;
+    const q = idleRef.current;
+    const keys = idleKeyRef.current.split('|').slice(1).filter(Boolean);
+    const pts: Point[] = [];
+    if (q) {
+      const e = latLonToSvg(q.latitudeDeg, q.longitudeDeg);
+      const r = ((IDLE_ZOOM_KM * 1000) / Math.cos((q.latitudeDeg * Math.PI) / 180)) * SCALE;
+      pts.push({ x: e.x - r, y: e.y - r }, { x: e.x + r, y: e.y + r });
+    }
+    const finish = (extra: Point[]) => {
+      const all = [...pts, ...extra];
+      if (all.length === 0)
+        return;
+      const ok = requestFit('LAST', Math.min(...all.map((p) => p.x)), Math.max(...all.map((p) => p.x)), Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.y)));
+      if (!ok)
+        window.setTimeout(() => fitIdleArea(), FIT_PRIORITY_WINDOW_MS + 500);
+    };
+    if (keys.length === 0) {
+      finish([]);
+      return;
+    }
+    const names = new Set(keys);
+    loadAreaLevel(0).then((feats) => {
+      const extra: Point[] = [];
+      for (const f of feats) {
+        if (!names.has(f.name))
+          continue;
+        extra.push({ x: f.b[0], y: f.b[1] }, { x: f.b[2], y: f.b[3] });
+      }
+      finish(extra);
+    }).catch(() => finish([]));
+  };
+  const quakesFrame = (qs: QuakeOverlay[]) => {
+    let best: QuakeOverlay | null = null;
+    for (const q of qs)
+      if (!best || (q.maxIntensityValue ?? 0) > (best.maxIntensityValue ?? 0))
+        best = q;
+    if (!best)
+      return null;
+    const e = latLonToSvg(best.latDeg, best.lonDeg);
+    const rKm = Math.min(Math.max(best.sRadiusKm ?? 0, best.pRadiusKm ?? 0), FIT_RADIUS_CAP_KM);
+    const rSvg = ((rKm * 1000) / Math.cos((best.latDeg * Math.PI) / 180)) * SCALE;
+    const pts: Point[] = [{ x: e.x - rSvg, y: e.y - rSvg }, { x: e.x + rSvg, y: e.y + rSvg }];
+    const near = rSvg * 1.2;
+    best.stations.forEach((st) => {
+      const p = latLonToSvg(st.latitudeDeg, st.longitudeDeg);
+      if (Math.abs(p.x - e.x) <= near && Math.abs(p.y - e.y) <= near)
+        pts.push(p);
+    });
+    return {
+      minX: Math.min(...pts.map((p) => p.x)), maxX: Math.max(...pts.map((p) => p.x)),
+      minY: Math.min(...pts.map((p) => p.y)), maxY: Math.max(...pts.map((p) => p.y)),
+      quake: best,
+    };
+  };
+  const boxesFrame = (boxes: ShakeBox[]) => {
+    if (boxes.length === 0)
+      return null;
+    const xs: number[] = [], ys: number[] = [];
+    boxes.forEach((b) => {
+      const tl = latLonToSvg(b.latMax, b.lonMin);
+      const br = latLonToSvg(b.latMin, b.lonMax);
+      xs.push(tl.x, br.x);
+      ys.push(tl.y, br.y);
+    });
+    return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  };
+  const tsunamiFrame = async (prefs: string[]) => {
+    const feats = await loadAreaLevel(0).catch(() => null);
+    if (!feats)
+      return null;
+    const xs: number[] = [], ys: number[] = [];
+    for (const f of feats) {
+      if (!prefs.includes(f.pref))
+        continue;
+      xs.push(f.b[0], f.b[2]);
+      ys.push(f.b[1], f.b[3]);
+    }
+    if (xs.length === 0)
+      return null;
+    return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  };
+  useEffect(() => {
+    if (fitToken === 0)
+      return;
+    const qs = latest.current.quakes;
+    if (qs.length === 0)
+      return;
+    const f = quakesFrame(qs);
+    if (!f)
+      return;
+    const score = f.quake.maxIntensityValue ?? 0;
+    const id = f.quake.id ?? `${f.quake.latDeg},${f.quake.lonDeg}`;
+    if (tsunamiAlertRef.current && score < SMALL_QUAKE_MAX)
+      return;
+    const tr = trackedRef.current;
+    if (tr && tr.id !== id && score < tr.score + 0.5 && qs.some((q) => (q.id ?? `${q.latDeg},${q.lonDeg}`) === tr.id))
+      return;
+    if (requestFit('EEW', f.minX, f.maxX, f.minY, f.maxY))
+      trackedRef.current = { id, score };
+  }, [fitToken]);
+  useEffect(() => {
+    if (!focusEventId)
+      return;
+    const q = latest.current.quakes.find((x) => x.id === focusEventId);
+    if (!q)
+      return;
+    const f = quakesFrame([q]);
+    if (!f)
+      return;
+    if (requestFit('EEW', f.minX, f.maxX, f.minY, f.maxY))
+      trackedRef.current = { id: focusEventId, score: q.maxIntensityValue ?? 0 };
+  }, [focusEventId]);
+  useEffect(() => {
+    if (shakeFitToken === 0)
+      return;
+    const f = boxesFrame(latest.current.shakeBoxes);
+    if (f)
+      requestFit('SHAKE', f.minX, f.maxX, f.minY, f.maxY);
+  }, [shakeFitToken]);
+  useEffect(() => {
+    tsunamiAlertRef.current = !!tsunamiCoasts && Object.values(tsunamiCoasts).some((r) => r >= 2);
+  }, [tsunamiCoasts]);
+  const prevTsunamiPrefsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!autoFit)
+      return;
+    const prefs = tsunamiCoasts ? Object.keys(tsunamiCoasts) : [];
+    const prev = prevTsunamiPrefsRef.current;
+    const added = prefs.filter((p) => !prev.has(p));
+    prevTsunamiPrefsRef.current = new Set(prefs);
+    if (added.length === 0)
+      return;
+    const maxRank = Math.max(...prefs.map((p) => tsunamiCoasts![p]));
+    const kind: FitKind = maxRank >= 2 ? 'TSUNAMI_ALERT' : 'TSUNAMI_LOW';
+    let alive = true;
+    let retryTimer = 0;
+    const tryFit = () => {
+      tsunamiFrame(prefs).then((f) => {
+        if (!alive || !f)
+          return;
+        const ok = requestFit(kind, f.minX, f.maxX, f.minY, f.maxY);
+        if (!ok && !retryTimer) {
+          retryTimer = window.setTimeout(() => {
+            const now = prevTsunamiPrefsRef.current;
+            if (now.size === prefs.length && prefs.every((p) => now.has(p)))
+              tryFit();
+          }, FIT_PRIORITY_WINDOW_MS + 500);
+        }
+      }).catch(() => { });
+    };
+    tryFit();
+    return () => { alive = false; if (retryTimer)
+      window.clearTimeout(retryTimer); };
+  }, [tsunamiCoasts, autoFit]);
+  useEffect(() => {
+    if (homeToken === 0 || !autoFit)
+      return;
+    if (tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0)
+      return;
+    if (idleRef.current || idleKeyRef.current.split('|').slice(1).some(Boolean)) {
+      fitIdleArea();
+      return;
+    }
+    const rect = {
+      minX: JAPAN_CENTER.x - JAPAN_BOX.width / 2, maxX: JAPAN_CENTER.x + JAPAN_BOX.width / 2,
+      minY: JAPAN_CENTER.y - JAPAN_BOX.height / 2, maxY: JAPAN_CENTER.y + JAPAN_BOX.height / 2,
+    };
+    if (requestFit('HOME', rect.minX, rect.maxX, rect.minY, rect.maxY)) {
+      trackedRef.current = null;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      if (latest.current.quakes.length === 0 && requestFit('HOME', rect.minX, rect.maxX, rect.minY, rect.maxY))
+        trackedRef.current = null;
+    }, FIT_PRIORITY_WINDOW_MS + 500);
+    return () => window.clearTimeout(t);
+  }, [homeToken]);
+  useEffect(() => {
+    const was = prevShakeRef.current;
+    prevShakeRef.current = shakeBoxes.length > 0;
+    if (!was || shakeBoxes.length > 0)
+      return;
+    manualHoldRef.current = 0;
+    lastFitRef.current = { prio: -1, kind: null, at: 0 };
+    const tid = trackedRef.current?.id ?? focusEventId ?? null;
+    const q = latest.current.quakes.find((x) => (x.id ?? null) === tid) ?? latest.current.quakes[0] ?? null;
+    const f = q ? quakesFrame([q]) : null;
+    if (f) {
+      if (requestFit('EEW', f.minX, f.maxX, f.minY, f.maxY))
+        trackedRef.current = { id: q?.id ?? tid, score: q?.maxIntensityValue ?? 0 };
+    }
+    else {
+      fitIdleArea();
+    }
+  }, [shakeBoxes.length]);
+  useEffect(() => {
+    if (!idleQuake)
+      return;
+    fitIdleArea();
+  }, [idleQuake?.id]);
+  useEffect(() => {
+    fitIdleArea();
+  }, [idleKey]);
+  const overlayKey = quakes.map((q) => `${q.latDeg},${q.lonDeg},${q.pRadiusKm},${q.sRadiusKm}`).join('|');
+  const lastBounds = useRef<{
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } | null>(null);
+  const lastBoxes = useRef<ShakeBox[]>([]);
+  useEffect(() => {
+    if (!autoFit) {
+      lastBounds.current = null;
+      lastBoxes.current = [];
+      return;
+    }
+    const { shakeBoxes: boxes, view, quakes: qs } = latest.current;
+    const newBox = hasNewBox(lastBoxes.current, boxes);
+    lastBoxes.current = boxes;
+    const focus = qs.find((q) => q.id !== undefined && q.id === trackedRef.current?.id)
+      ?? qs.reduce<(typeof qs)[number] | null>((best, q) => (best === null || (q.maxIntensityValue ?? 0) > (best.maxIntensityValue ?? 0) ? q : best), null);
+    const focusC = focus ? latLonToSvg(focus.latDeg, focus.lonDeg) : null;
+    const focusRKm = focus?.sRadiusKm ? Math.min(focus.sRadiusKm, FIT_S_FOLLOW_CAP_KM) : 0;
+    const focusR = focusRKm > 0 && focus ? ((focusRKm * 1000) / Math.cos((focus.latDeg * Math.PI) / 180)) * SCALE : 0;
+    const xs: number[] = [], ys: number[] = [];
+    boxes.forEach((b) => {
+      if (focusC && focusR > 0) {
+        const c = latLonToSvg((b.latMin + b.latMax) / 2, (b.lonMin + b.lonMax) / 2);
+        const dx = c.x - focusC.x, dy = c.y - focusC.y;
+        const lim = focusR * 1.3;
+        if (dx * dx + dy * dy > lim * lim)
+          return;
+      }
+      const tl = latLonToSvg(b.latMax, b.lonMin);
+      const br = latLonToSvg(b.latMin, b.lonMax);
+      xs.push(tl.x, br.x);
+      ys.push(tl.y, br.y);
+    });
+    if (focusC && focusR > 0) {
+      xs.push(focusC.x - focusR, focusC.x + focusR);
+      ys.push(focusC.y - focusR, focusC.y + focusR);
+    }
+    if (xs.length === 0) {
+      lastBounds.current = null;
+      return;
+    }
+    const b = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+    const prev = lastBounds.current;
+    const grew = !prev || b.minX < prev.minX || b.maxX > prev.maxX || b.minY < prev.minY || b.maxY > prev.maxY;
+    const inside = b.minX >= view.vx && b.maxX <= view.vx + view.vw && b.minY >= view.vy && b.maxY <= view.vy + view.vh;
+    if ((grew || newBox) && !inside) {
+      if (requestFit('SHAKE', b.minX, b.maxX, b.minY, b.maxY, true))
+        lastBounds.current = b;
+    }
+    else {
+      lastBounds.current = b;
+    }
+  }, [autoFit, shakeBoxes, overlayKey]);
+  const view = useRef({ zoom, center, s0, s, vx, vy, size });
+  view.current = { zoom, center, s0, s, vx, vy, size };
+  const onWheel = (e: React.WheelEvent) => {
+    cancelAnim();
+    manualHoldRef.current = performance.now() + FIT_MANUAL_HOLD_MS;
+    setTrackUi((u) => ({ ...u, holdUntil: manualHoldRef.current }));
+    const v = view.current;
+    const z2 = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom - e.deltaY * 0.0022));
+    if (z2 === v.zoom)
+      return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const wx = v.vx + px / v.s, wy = v.vy + py / v.s;
+    const s2 = v.s0 * Math.pow(2, z2 - 7);
+    onFit(z2, clampCenterToJapan({ x: wx - (px - v.size.w / 2) / s2, y: wy - (py - v.size.h / 2) / s2 }, v.size.w / s2, v.size.h / s2));
+  };
+  const onDown = (e: React.PointerEvent) => {
+    cancelAnim();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { sx: e.clientX, sy: e.clientY, c: center };
+    setDragging(true);
+  };
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d)
+      return;
+    manualHoldRef.current = performance.now() + FIT_MANUAL_HOLD_MS;
+    setTrackUi((u) => ({ ...u, holdUntil: manualHoldRef.current }));
+    onCenterChange(clampCenterToJapan({ x: d.c.x - (e.clientX - d.sx) / s, y: d.c.y - (e.clientY - d.sy) / s }, vw, vh));
+  };
+  const onUp = () => { drag.current = null; setDragging(false); };
+  const [, setTick] = useState(0);
+  const holdLeftSec = Math.max(0, Math.ceil((trackUi.holdUntil - performance.now()) / 1000));
+  useEffect(() => {
+    if (holdLeftSec <= 0)
+      return;
+    const t = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [holdLeftSec]);
+  return (<div ref={wrapRef} className="map-view" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onWheel={onWheel}>
+   <MapCanvas width={size.w} height={size.h} vx={vx} vy={vy} vw={vw} vh={vh} s={s} dots={kyoshinDots} dragging={dragging} highlightPrefs={highlightPrefs} areaIntensities={areaIntensities} forecastAreas={forecastAreas} tsunamiCoasts={tsunamiCoasts} onReady={onMapReady}/>
+   {tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0 && (<div className="map-legend map-legend--tsunami" aria-label="津波警報の凡例">
+     <span className="map-legend-title">津波</span>
+     {[...new Set(Object.values(tsunamiCoasts))].sort((a, b) => b - a).map((rank) => {
+        const c = TSUNAMI_LEGEND[rank];
+        return c ? (<span key={rank} className="map-legend-item" style={{ background: c.bg, color: c.fg }}>{c.label}</span>) : null;
+      })}
+    </div>)}
+   {areaIntensities && Object.keys(areaIntensities).length > 0 && (<div className="map-legend" aria-label="震度分布の凡例">
+     <span className="map-legend-title">震度分布</span>
+     {[...new Set(Object.values(areaIntensities))].sort((a, b) => b - a).map((scale) => {
+        const label = intensityLabel(scale / 10);
+        const c = INTENSITY_COLORS[label];
+        return c ? (<span key={scale} className="map-legend-item" style={{ background: c.bg, color: c.fg }}>{label}</span>) : null;
+      })}
+    </div>)}
+
+   <svg className="map-markers" width={size.w} height={size.h}>
+    
+    {[...shakeBoxes].reverse().map((b) => {
+      const tl = toPx(latLonToSvg(b.latMax, b.lonMin));
+      const br = toPx(latLonToSvg(b.latMin, b.lonMax));
+      const tone = boxTone(b.maxValue);
+      const strong = b.levelTriggered || b.maxValue >= 4.5;
+      const w = br.x - tl.x;
+      const h = br.y - tl.y;
+      return (<g key={b.id}>
+       {b.cells.length > 1 && b.cells.map((c) => {
+          const ctl = toPx(latLonToSvg(c.latMax, c.lonMin));
+          const cbr = toPx(latLonToSvg(c.latMin, c.lonMax));
+          const ct = boxTone(c.maxValue);
+          return (<rect key={`${c.ix},${c.iy}`} x={ctl.x} y={ctl.y} width={cbr.x - ctl.x} height={cbr.y - ctl.y} fill={ct.bg} fillOpacity={0.14} stroke="none"/>);
+        })}
+       <rect x={tl.x} y={tl.y} width={w} height={h} fill="none" stroke={casing(tone)} strokeOpacity={0.35} strokeWidth={strong ? 3.5 : 2.5}/>
+       <rect x={tl.x} y={tl.y} width={w} height={h} fill={tone.bg} fillOpacity={b.cells.length > 1 ? 0 : 0.12} stroke={tone.bg} strokeWidth={strong ? 2 : 1.5}/>
+      </g>);
+    })}
+    
+    {[...labelPlacements].reverse().map((p) => {
+      const { b, tone, tl, x, ly, w1, w2, shifted } = p;
+      return (<g key={`label-${b.id}`}>
+       {shifted && <line x1={tl.x} y1={tl.y} x2={x} y2={ly + BADGE_H} stroke={casing(tone)} strokeOpacity={0.7} strokeWidth={1}/>}
+       <rect x={x} y={ly} width={w1} height={BADGE_H} fill={tone.bg} stroke={casing(tone)} strokeOpacity={0.6} strokeWidth={1}/>
+       <text x={x + 7} y={ly + 18} fontSize={15} fontWeight={700} fill={tone.fg}>{`震度${tone.label}`}</text>
+       <rect x={x + w1} y={ly} width={w2} height={BADGE_H} fill="#000000" fillOpacity={0.78}/>
+       <text x={x + w1 + 7} y={ly + 18} fontSize={14} fill="#FFFFFF">{boxDetail(p.b)}</text>
+      </g>);
+    })}
+    {quakes.map((quake, qi) => {
+      const epi = toPx(latLonToSvg(quake.latDeg, quake.lonDeg));
+      return (<g key={`quake-${qi}`}>
+      {quake.faultLine && quake.faultLine.length > 1 && (<polyline points={quake.faultLine.map(([la, lo]) => { const p = toPx(latLonToSvg(la, lo)); return `${p.x},${p.y}`; }).join(' ')} fill="none" stroke="#FF2800" strokeOpacity={0.55} strokeWidth={Math.max(14, 110 * 1000 * SCALE * s / Math.cos((35 * Math.PI) / 180))} strokeLinecap="round" strokeLinejoin="round"/>)}
+      {quake.sRadiusKm !== null && (<polygon points={wavePoints(quake.latDeg, quake.lonDeg, quake.sRadiusKm)} fill="#FF2800" fillOpacity={tsunamiOn ? 0 : 0.04} stroke="#FF2800" strokeOpacity={tsunamiOn ? 0.55 : 1} strokeWidth={tsunamiOn ? 1.5 : 2.5}/>)}
+      {quake.pRadiusKm !== null && (<polygon points={wavePoints(quake.latDeg, quake.lonDeg, quake.pRadiusKm)} fill="none" stroke="#00AAFF" strokeOpacity={tsunamiOn ? 0.5 : 1} strokeWidth={1.2}/>)}
+      {quake.stations.map((st) => {
+          const t = quake.elapsedSec ?? null;
+          let value = st.observedIntensityValue;
+          if (t !== null) {
+            const onset = st.sArrivalSec ?? 0;
+            if (t < onset)
+              return null;
+            const span = Math.max((st.peakSec ?? onset + 8) - onset, 8);
+            const f = Math.min(1, (t - onset) / span);
+            value = st.observedIntensityValue * f * f * (3 - 2 * f);
+            if (value < 0.5)
+              return null;
+          }
+          if (!Number.isFinite(value))
+            return null;
+          const p = toPx(latLonToSvg(st.latitudeDeg, st.longitudeDeg));
+          if (p.x < -50 || p.x > size.w + 50 || p.y < -50 || p.y > size.h + 50)
+            return null;
+          const label = intensityLabel(value);
+          const d = label === '7' ? 12 : 8;
+          return (<circle key={st.id} cx={p.x} cy={p.y} r={d / 2} fill={INTENSITY_COLORS[label]?.bg ?? '#888'} stroke="#FFFFFF" strokeWidth={1}/>);
+        })}
+      
+      {!quake.wavesEnded && (<>
+        <line x1={epi.x - 12} y1={epi.y - 12} x2={epi.x + 12} y2={epi.y + 12} stroke="#FF0000" strokeWidth={3}/>
+        <line x1={epi.x - 12} y1={epi.y + 12} x2={epi.x + 12} y2={epi.y - 12} stroke="#FF0000" strokeWidth={3}/>
+       </>)}
+     </g>);
+    })}
+   </svg>
+  </div>);
+}

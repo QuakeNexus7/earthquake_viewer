@@ -1,0 +1,238 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { bestAvailable, levelFor, loadLevel } from '../map/vectorMap';
+import { areaLevelFor, bestAreaAvailable, loadAreaLevel } from '../map/areaMap';
+import { coastPath, loadCoast } from '../map/coastMap';
+import { latLonToSvg } from '../map/projection';
+import { INTENSITY_COLORS, intensityLabel } from '../constants/colors';
+import { kyoshinColor } from '../data/kyoshinSource';
+export interface Dot {
+  id: string;
+  latitudeDeg: number;
+  longitudeDeg: number;
+  value: number;
+}
+interface Props {
+  width: number;
+  height: number;
+  vx: number;
+  vy: number;
+  vw: number;
+  vh: number;
+  s: number;
+  dots: Dot[];
+  dragging: boolean;
+  highlightPrefs?: string[];
+  areaIntensities?: Record<string, number>;
+  forecastAreas?: Record<string, number>;
+  tsunamiCoasts?: Record<string, number>;
+  onReady?: (ok: boolean) => void;
+}
+const TSUNAMI_COAST_COLORS: Record<number, string> = { 3: '#C800FF', 2: '#FF2800', 1: '#FFE600', 0: '#0090FF' };
+function shortIntensityLabel(v: number): string {
+  if (v >= 6.5)
+    return '7';
+  if (v >= 6.0)
+    return '6+';
+  if (v >= 5.5)
+    return '6-';
+  if (v >= 5.0)
+    return '5+';
+  if (v >= 4.5)
+    return '5-';
+  if (v >= 3.5)
+    return '4';
+  if (v >= 2.5)
+    return '3';
+  if (v >= 1.5)
+    return '2';
+  return '1';
+}
+function badgeTextColor(color: string): string {
+  const m = color.match(/\d+(\.\d+)?/g);
+  if (!m || m.length < 3)
+    return '#ffffff';
+  const lum = 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]);
+  return lum > 150 ? '#1a1a1a' : '#ffffff';
+}
+function themeColors(cv: HTMLCanvasElement) {
+  const st = getComputedStyle(cv);
+  const get = (name: string, fallback: string) => st.getPropertyValue(name).trim() || fallback;
+  return { land: get('--land', '#ffffff'), landLine: get('--land-line', '#b3c0cf'), bg: get('--bg', '#0b0f1e') };
+}
+export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, highlightPrefs = [], areaIntensities, forecastAreas, tsunamiCoasts, onReady }: Props) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [ver, setVer] = useState(0);
+  const want = levelFor(s);
+  const lvl = dragging ? Math.max(0, want - 1) : want;
+  const areaWant = areaLevelFor(s);
+  const areaLvl = dragging ? 0 : areaWant;
+  const prepared = useMemo(() => dots.map((d) => {
+    const p = latLonToSvg(d.latitudeDeg, d.longitudeDeg);
+    return { x: p.x, y: p.y, value: d.value, active: d.value >= 0.5, color: kyoshinColor(d.value) };
+  }), [dots]);
+  useEffect(() => {
+    let alive = true;
+    loadLevel(0).then(() => { if (alive) {
+      onReady?.(true);
+      setVer((v) => v + 1);
+    } }).catch(() => onReady?.(false));
+    loadLevel(want).then(() => { if (alive)
+      setVer((v) => v + 1); }).catch(() => { });
+    loadAreaLevel(areaWant).then(() => { if (alive)
+      setVer((v) => v + 1); }).catch(() => { });
+    return () => { alive = false; };
+  }, [want, areaWant]);
+  const hasTsunamiCoasts = !!tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0;
+  useEffect(() => {
+    if (!hasTsunamiCoasts)
+      return;
+    let alive = true;
+    loadCoast().then(() => { if (alive)
+      setVer((v) => v + 1); }).catch(() => { });
+    return () => { alive = false; };
+  }, [hasTsunamiCoasts]);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const cv = ref.current;
+      if (!cv)
+        return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(width * dpr), h = Math.round(height * dpr);
+      if (cv.width !== w || cv.height !== h) {
+        cv.width = w;
+        cv.height = h;
+      }
+      const ctx = cv.getContext('2d');
+      if (!ctx)
+        return;
+      const theme = themeColors(cv);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      const areas = bestAreaAvailable(areaLvl);
+      ctx.setTransform(dpr * s, 0, 0, dpr * s, -vx * s * dpr, -vy * s * dpr);
+      ctx.lineJoin = 'round';
+      if (areas) {
+        for (const f of areas) {
+          const b = f.b;
+          if (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)
+            continue;
+          const fScale = forecastAreas?.[f.name];
+          const scale = areaIntensities?.[f.name];
+          if (fScale !== undefined) {
+            ctx.fillStyle = INTENSITY_COLORS[intensityLabel(fScale / 10)]?.bg ?? theme.land;
+            ctx.globalAlpha = 0.88;
+          }
+          else if (scale !== undefined) {
+            ctx.fillStyle = INTENSITY_COLORS[intensityLabel(scale / 10)]?.bg ?? theme.land;
+            ctx.globalAlpha = 0.9;
+          }
+          else {
+            ctx.fillStyle = theme.land;
+            ctx.globalAlpha = 1;
+          }
+          ctx.fill(f.path, 'evenodd');
+        }
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = theme.landLine;
+        ctx.lineWidth = 0.7 / s;
+        for (const f of areas) {
+          const b = f.b;
+          if (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)
+            continue;
+          if (highlightPrefs.includes(f.pref)) {
+            ctx.strokeStyle = '#ffeb3b';
+            ctx.lineWidth = 1.6 / s;
+            ctx.stroke(f.path);
+            ctx.strokeStyle = theme.landLine;
+            ctx.lineWidth = 0.7 / s;
+          }
+          else {
+            ctx.stroke(f.path);
+          }
+        }
+      }
+      else {
+        const feats = bestAvailable(lvl);
+        if (feats) {
+          ctx.fillStyle = theme.land;
+          ctx.strokeStyle = theme.landLine;
+          ctx.lineWidth = 0.8 / s;
+          for (const f of feats) {
+            const b = f.b;
+            if (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)
+              continue;
+            ctx.fill(f.path, 'evenodd');
+            ctx.stroke(f.path);
+          }
+        }
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffffff';
+      for (const d of prepared) {
+        const x = (d.x - vx) * s, y = (d.y - vy) * s;
+        if (x < -6 || y < -6 || x > width + 6 || y > height + 6)
+          continue;
+        ctx.globalAlpha = d.active ? 1 : hasTsunamiCoasts ? 0.3 : 0.55;
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(x, y, d.active ? 3.5 : 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        if (d.active)
+          ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      const labelMin = s >= 5 ? 0.5 : s >= 2.5 ? 1.5 : 3.5;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 8.5px "BIZ UDPGothic", "Yu Gothic UI", sans-serif';
+      for (const d of prepared) {
+        if (d.value < labelMin)
+          continue;
+        const x = (d.x - vx) * s, y = (d.y - vy) * s;
+        if (x < -12 || y < -12 || x > width + 12 || y > height + 12)
+          continue;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(x, y, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.fillStyle = badgeTextColor(d.color);
+        ctx.fillText(shortIntensityLabel(d.value), x, y + 0.5);
+      }
+      ctx.globalAlpha = 1;
+      if (tsunamiCoasts) {
+        ctx.setTransform(dpr * s, 0, 0, dpr * s, -vx * s * dpr, -vy * s * dpr);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const passes: {
+          color: string | null;
+          alpha: number;
+          width: number;
+        }[] = [
+          { color: '#0F172A', alpha: 0.45, width: 13 },
+          { color: '#FFFFFF', alpha: 0.95, width: 9 },
+          { color: null, alpha: 1, width: 5.5 },
+        ];
+        for (const p of passes) {
+          for (const [pref, rank] of Object.entries(tsunamiCoasts)) {
+            const path = coastPath(pref);
+            const color = TSUNAMI_COAST_COLORS[rank];
+            if (!path || !color)
+              continue;
+            ctx.strokeStyle = p.color ?? color;
+            ctx.globalAlpha = p.alpha;
+            ctx.lineWidth = p.width / s;
+            ctx.stroke(path);
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [width, height, vx, vy, vw, vh, s, lvl, areaLvl, ver, prepared, highlightPrefs, areaIntensities, forecastAreas, tsunamiCoasts, hasTsunamiCoasts]);
+  return <canvas ref={ref} className="map-canvas" style={{ width, height }}/>;
+}

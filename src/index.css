@@ -1,0 +1,42 @@
+@import './assets/fonts/fonts.css';
+:root, [data-theme='jma'] {
+  --bg:#F3F4F6; --panel:#FFFFFF; --header:#FFFFFF; --timeline:#FFFFFF;
+  --text:#111827; --sub:#6B7280; --border:#E5E7EB;
+  --ctrl-bg:#FFFFFF; --ctrl-text:#111827;
+  --banner-bg:#FFFFFF; --banner-text:#111827;
+  --card:#FFFFFF; --card-line:#E5E7EB; --menu-bg:#FFFFFF;
+  --accent:#1D4ED8; --link:#1D4ED8; --ui:#1D4ED8;
+  --sea:#E6EEF6; --land:#FFFFFF; --land-line:#C3CDD9;
+}
+[data-theme='own'] {
+  --bg:#0F172A; --panel:#172033; --header:#172033; --timeline:#172033;
+  --text:#E5E7EB; --sub:#9CA3AF; --border:#2A3446;
+  --ctrl-bg:#172033; --ctrl-text:#E5E7EB;
+  --banner-bg:#172033; --banner-text:#E5E7EB;
+  --card:#172033; --card-line:#2A3446; --menu-bg:#172033;
+  --accent:#60A5FA; --link:#60A5FA; --ui:#60A5FA;
+  --sea:#0B1222; --land:#243047; --land-line:#3A4A66;
+}
+[data-theme='nhk'] {
+  --bg:#FFFFFF; --panel:#FFFFFF; --header:#FFFFFF; --timeline:#FFFFFF;
+  --text:#000000; --sub:#4B5563; --border:#D1D5DB;
+  --ctrl-bg:#FFFFFF; --ctrl-text:#000000;
+  --banner-bg:#FFFFFF; --banner-text:#000000;
+  --card:#FFFFFF; --card-line:#D1D5DB; --menu-bg:#FFFFFF;
+  --accent:#0041FF; --link:#0041FF; --ui:#0041FF;
+  --sea:#E4EBF2; --land:#FFFFFF; --land-line:#B4BFCC;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  overflow: hidden; background: var(--bg); color: var(--text);
+  font: 14px/1.5 'BIZ UDPGothic', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--ui); outline-offset: 2px; }
+button:disabled { cursor: default; }
+.map-view { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+.map-view:active { cursor: grabbing; }
+.map-view svg, .map-view canvas { display: block; }
+.map-markers { position: absolute; inset: 0; pointer-events: none; }
