@@ -8,37 +8,47 @@ export const kyoshinColor = (v: number) => intensityToRgb(v, KYOSHIN_TABLE);
 const LOOKUP = buildLookup(colorMap as ColorRow[]);
 const WORKER = 'https://kyoshin-proxy.nikonikosouta0713.workers.dev/?path=';
 const BASE = '/data/map_img/RealTimeImg/jma_s';
-  ? 'http://www.kmoni.bosai.go.jp/data/map_img/RealTimeImg/jma_s'
-  : '/kmoni/data/map_img/RealTimeImg/jma_s';
 const DELAY_SEC = 3;
 const RETRY_BACK = 2;
 const MIN_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 60000;
 const BACKOFF_AFTER = 3;
 const p2 = (n: number) => String(n).padStart(2, '0');
-let serverOffsetMs = 0;
-let serverOffsetAt = 0;
-async function getServerTimeMs(): Promise<number> {
-  if (Date.now() - serverOffsetAt < 30000) return Date.now() + serverOffsetMs;
-  try {
-    const url = WORKER + encodeURIComponent('/webservice/server/pros/latest.json');
-    const j = await (await fetch(url, { cache: 'no-store' })).json();
-    const [d, t] = String(j.latest_time).split(' ');
-    const jstMs = Date.parse(`${d.replaceAll('/', '-')}T${t}+09:00`);
-    serverOffsetMs = jstMs - Date.now();
-    serverOffsetAt = Date.now();
-  } catch { }
-  return Date.now() + serverOffsetMs;
-}
-export function frameUrl(unixMs: number): string {
-  const d = new Date(unixMs + 9 * 3600 * 1000);
-  const date = `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}`;
-  const time = `${date}${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}${p2(d.getUTCSeconds())}`;
-  const path = `${BASE}/${date}/${time}.jma_s.gif`;
+
+// 接続先の振り分け: Electron / npm run dev / GitHub版(Worker)
+function kmoniUrl(path: string): string {
   if (window.kmoni) return `http://www.kmoni.bosai.go.jp${path}`;
   if (import.meta.env.DEV) return `/kmoni${path}`;
   return WORKER + encodeURIComponent(path);
 }
+
+export function frameUrl(unixMs: number): string {
+  const d = new Date(unixMs + 9 * 3600 * 1000);
+  const date = `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}`;
+  const time = `${date}${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}${p2(d.getUTCSeconds())}`;
+  return kmoniUrl(`${BASE}/${date}/${time}.jma_s.gif`);
+}
+
+// 強震モニタの最新時刻(latest_time)を取得する。取れなければ null
+let latestCache: { ms: number; at: number } | null = null;
+async function latestServerMs(): Promise<number | null> {
+  const now = Date.now();
+  if (latestCache && now - latestCache.at < 2000) {
+    return latestCache.ms + (now - latestCache.at);
+  }
+  try {
+    const r = await fetch(kmoniUrl('/webservice/server/pros/latest.json'), { cache: 'no-store' });
+    const j = await r.json();
+    const [d, t] = String(j.latest_time).split(' ');
+    const ms = Date.parse(`${d.replaceAll('/', '-')}T${t}+09:00`);
+    if (!Number.isFinite(ms)) return null;
+    latestCache = { ms, at: now };
+    return ms;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchBytes(url: string): Promise<ArrayBuffer | null> {
   try {
     if (window.kmoni) {
@@ -62,6 +72,7 @@ async function fetchBytes(url: string): Promise<ArrayBuffer | null> {
     return null;
   }
 }
+
 async function decodeGif(buf: ArrayBuffer) {
   const bmp = await createImageBitmap(new Blob([buf], { type: 'image/gif' }));
   if (bmp.width > 2000 || bmp.height > 2000 || bmp.width * bmp.height > 4000000) {
@@ -77,18 +88,23 @@ async function decodeGif(buf: ArrayBuffer) {
   bmp.close();
   return img;
 }
+
 export interface KyoshinHandlers {
   onFrame: (readings: KyoshinReading[], frameTimeMs: number) => void;
   onFail: () => void;
   getIntervalMs?: () => number;
 }
+
 export function startKyoshin(h: KyoshinHandlers): () => void {
   let stopped = false;
   let timer: number | undefined;
   let failStreak = 0;
   const tick = async () => {
     const started = Date.now();
-    const base = (await getServerTimeMs()) - DELAY_SEC * 1000;
+    // 基準は強震モニタの最新時刻。取れなければパソコンの時計
+    const serverMs = await latestServerMs();
+    const anchor = serverMs ?? started;
+    const base = Math.floor((anchor - DELAY_SEC * 1000) / 1000) * 1000;
     let ok = false;
     const retries = failStreak >= BACKOFF_AFTER ? 0 : RETRY_BACK;
     for (let back = 0; back <= retries && !ok && !stopped; back++) {
@@ -124,5 +140,3 @@ export function startKyoshin(h: KyoshinHandlers): () => void {
   void tick();
   return () => { stopped = true; window.clearTimeout(timer); };
 }
-
-
