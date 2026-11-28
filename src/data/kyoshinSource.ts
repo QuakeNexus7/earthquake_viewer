@@ -6,7 +6,7 @@ export const KYOSHIN_POINTS = pointsJson as KyoshinPoint[];
 export const KYOSHIN_TABLE = colorMap as ColorRow[];
 export const kyoshinColor = (v: number) => intensityToRgb(v, KYOSHIN_TABLE);
 const LOOKUP = buildLookup(colorMap as ColorRow[]);
-const BASE = 'http://www.kmoni.bosai.go.jp/data/map_img/RealTimeImg/jma_s';
+const BASE = 'https://kyoshin-proxy.nikonikosouta0713.workers.dev/data/map_img/RealTimeImg/jma_s';
 const DELAY_SEC = 3;
 const RETRY_BACK = 2;
 const MIN_INTERVAL_MS = 1000;
