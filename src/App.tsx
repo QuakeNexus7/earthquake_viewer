@@ -49,9 +49,7 @@ const EEW_PHASE_SEC = 60;
 const RETURN_TO_A_SEC = 120;
 const f1 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : '-');
 const fmtKm = (n: number) => (Number.isFinite(n) ? `${Math.round(n)}km` : '-');
-const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '不明');
-const THEME_ATTR: Record<string, string> = { 気象庁: 'jma', 独自: 'own', NHK: 'nhk' };
-const pad = (n: number) => String(n).padStart(2, '0');
+const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '不明');const pad = (n: number) => String(n).padStart(2, '0');
 function fmtJst(ms: number, withDate: boolean) {
     const d = new Date(ms + 9 * 3600 * 1000);
     const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
@@ -204,9 +202,7 @@ function App() {
         saveSettings(next);
         setSettings(next);
     };
-    const [noticeOpen, setNoticeOpen] = useState(true);
-    useEffect(() => { document.documentElement.dataset.theme = THEME_ATTR[settings.colorTheme] ?? 'jma'; }, [settings.colorTheme]);
-    useEffect(() => {
+    const [noticeOpen, setNoticeOpen] = useState(true);    useEffect(() => {
         setState(1);
         setEewAt(null);
         setSelected(null);
