@@ -99,6 +99,7 @@ function App() {
         }
     });
     const [history, setHistory] = useState<Quake[]>([]);
+    const [quakeInfoFocus, setQuakeInfoFocus] = useState<{ token: number; lat: number; lon: number; mj: number } | null>(null);
     const [eewAt, setEewAt] = useState<number | null>(null);
     const [now, setNow] = useState(() => performance.now());
     const [quakeStatus, setQuakeStatus] = useState<LoadStatus>('loading');
@@ -218,7 +219,7 @@ function App() {
         setStationStatus('done');
         return connectRealtime({
             onEEW: emitEEW,
-            onQuake: (q) => { recordDataEvent('地震情報', Date.now()); setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount)); announceQuake(q); },
+            onQuake: (q) => { recordDataEvent('地震情報', Date.now()); setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount)); announceQuake(q); setQuakeInfoFocus((p) => ({ token: (p?.token ?? 0) + 1, lat: q.latitudeDeg, lon: q.longitudeDeg, mj: q.mj })); },
             onTsunami: (t) => { if (t)
                 recordDataEvent('津波情報', Date.now()); setTsunami(t); },
             onStatus: (key, status, at) => setConn((prev) => ({ ...prev, [key]: { status, at: at ?? prev[key]?.at ?? null } })),
@@ -892,7 +893,7 @@ function App() {
         </aside>
 
         <div className="map-area" id="map-area">
-          <MapView zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
+          <MapView zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} newQuakeInfo={quakeInfoFocus} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
           {kyoshinOn && <KyoshinLegend />}
           <div className="map-clock">{fmtJst(wall, true)}</div>
         </div>

@@ -57,6 +57,12 @@ interface Props {
   } | null;
   focusEventId?: string | null;
   tsunamiCoasts?: Record<string, number>;
+  newQuakeInfo?: {
+    token: number;
+    lat: number;
+    lon: number;
+    mj: number;
+  } | null;
 }
 const TSUNAMI_LEGEND: Record<number, {
   label: string;
@@ -83,7 +89,7 @@ const textWidth = (t: string) => Array.from(t).reduce((w, ch) => w + (ch.charCod
 const boxDetail = (b: ShakeBox) => `| ${b.stationCount}点${b.plumValue !== undefined ? ` | PLUM ${b.plumValue.toFixed(1)}` : ''}`;
 const BADGE_H = 26;
 const BADGE_STEP = 32;
-export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFitToken = 0, homeToken = 0, autoFit = false, animateFit = true, fitPaddingPx = DEFAULT_PADDING, minFitSpanKm = DEFAULT_MIN_SPAN_KM, quakes, onMapReady, kyoshinDots = [], shakeBoxes = [], highlightPrefs = [], areaIntensities, forecastAreas, focusEventId, tsunamiCoasts, idleQuake = null }: Props) {
+export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFitToken = 0, homeToken = 0, autoFit = false, animateFit = true, fitPaddingPx = DEFAULT_PADDING, minFitSpanKm = DEFAULT_MIN_SPAN_KM, quakes, onMapReady, kyoshinDots = [], shakeBoxes = [], highlightPrefs = [], areaIntensities, forecastAreas, focusEventId, tsunamiCoasts, idleQuake = null, newQuakeInfo = null }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tsunamiOn = !!tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0;
   const [size, setSize] = useState({ w: 1190, h: 912 });
@@ -212,8 +218,8 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, 7 + Math.log2(sFit / base)));
     return { z, c: { x: cx, y: cy } };
   };
-  type FitKind = 'EEW' | 'SHAKE' | 'TSUNAMI_ALERT' | 'TSUNAMI_LOW' | 'LAST' | 'HOME';
-  const FIT_PRIO: Record<FitKind, number> = { HOME: 0, LAST: 1, TSUNAMI_LOW: 2, SHAKE: 3, EEW: 4, TSUNAMI_ALERT: 5 };
+  type FitKind = 'EEW' | 'SHAKE' | 'TSUNAMI_ALERT' | 'TSUNAMI_LOW' | 'LAST' | 'HOME' | 'QUAKE_INFO';
+  const FIT_PRIO: Record<FitKind, number> = { HOME: 0, LAST: 1, QUAKE_INFO: 1, TSUNAMI_LOW: 2, SHAKE: 3, EEW: 4, TSUNAMI_ALERT: 5 };
   const IDLE_ZOOM_KM = 25;
   const FIT_PRIORITY_WINDOW_MS = 10000;
   const FIT_MANUAL_HOLD_MS = 15000;
@@ -462,6 +468,18 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
       fitIdleArea();
     }
   }, [shakeBoxes.length]);
+  useEffect(() => {
+    if (!newQuakeInfo || !autoFit)
+      return;
+    if (!Number.isFinite(newQuakeInfo.lat) || !Number.isFinite(newQuakeInfo.lon))
+      return;
+    if (tsunamiAlertRef.current || latest.current.quakes.length > 0 || latest.current.shakeBoxes.length > 0)
+      return;
+    const km = Number.isFinite(newQuakeInfo.mj) ? Math.min(Math.max(newQuakeInfo.mj * 25, 60), 250) : 80;
+    const e = latLonToSvg(newQuakeInfo.lat, newQuakeInfo.lon);
+    const r = ((km * 1000) / Math.cos((newQuakeInfo.lat * Math.PI) / 180)) * SCALE;
+    requestFit('QUAKE_INFO', e.x - r, e.x + r, e.y - r, e.y + r);
+  }, [newQuakeInfo]);
   useEffect(() => {
     if (!idleQuake)
       return;
