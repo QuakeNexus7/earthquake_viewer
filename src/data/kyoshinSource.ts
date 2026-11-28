@@ -16,6 +16,20 @@ const MIN_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 60000;
 const BACKOFF_AFTER = 3;
 const p2 = (n: number) => String(n).padStart(2, '0');
+let serverOffsetMs = 0;
+let serverOffsetAt = 0;
+async function getServerTimeMs(): Promise<number> {
+  if (Date.now() - serverOffsetAt < 30000) return Date.now() + serverOffsetMs;
+  try {
+    const url = WORKER + encodeURIComponent('/webservice/server/pros/latest.json');
+    const j = await (await fetch(url, { cache: 'no-store' })).json();
+    const [d, t] = String(j.latest_time).split(' ');
+    const jstMs = Date.parse(`${d.replaceAll('/', '-')}T${t}+09:00`);
+    serverOffsetMs = jstMs - Date.now();
+    serverOffsetAt = Date.now();
+  } catch { }
+  return Date.now() + serverOffsetMs;
+}
 export function frameUrl(unixMs: number): string {
   const d = new Date(unixMs + 9 * 3600 * 1000);
   const date = `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}`;
@@ -74,7 +88,7 @@ export function startKyoshin(h: KyoshinHandlers): () => void {
   let failStreak = 0;
   const tick = async () => {
     const started = Date.now();
-    const base = Math.floor((started - DELAY_SEC * 1000) / 1000) * 1000;
+    const base = (await getServerTimeMs()) - DELAY_SEC * 1000;
     let ok = false;
     const retries = failStreak >= BACKOFF_AFTER ? 0 : RETRY_BACK;
     for (let back = 0; back <= retries && !ok && !stopped; back++) {
@@ -110,4 +124,5 @@ export function startKyoshin(h: KyoshinHandlers): () => void {
   void tick();
   return () => { stopped = true; window.clearTimeout(timer); };
 }
+
 
