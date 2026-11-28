@@ -456,7 +456,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     const f = q ? quakesFrame([q]) : null;
     if (f) {
       if (requestFit('EEW', f.minX, f.maxX, f.minY, f.maxY))
-        trackedRef.current = { id: q?.id ?? tid, score: q?.maxIntensityValue ?? 0 };
+        trackedRef.current = { id: q.id ?? `${q.latDeg},${q.lonDeg}`, score: q.maxIntensityValue ?? 0 };
     }
     else {
       fitIdleArea();

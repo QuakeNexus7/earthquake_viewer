@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
 import type { CSSProperties } from 'react';
 import { MapView } from './components/MapView';
 import type { QuakeOverlay } from './components/MapView';
@@ -830,7 +831,7 @@ function App() {
                 }
                 g.items.push(st);
             }
-            const nodes: JSX.Element[] = [];
+            const nodes: ReactElement[] = [];
             let shown = 0;
             for (const g of groups) {
                 if (shown >= LIMIT)
