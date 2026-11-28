@@ -1,4 +1,4 @@
-import colorMap from './kyoshin-colormap.json';
+﻿import colorMap from './kyoshin-colormap.json';
 import pointsJson from './kyoshin-points.json';
 import { buildLookup, intensityToRgb, readFrame } from '../calc/kyoshin';
 import type { ColorRow, KyoshinPoint, KyoshinReading } from '../calc/kyoshin';
@@ -6,7 +6,9 @@ export const KYOSHIN_POINTS = pointsJson as KyoshinPoint[];
 export const KYOSHIN_TABLE = colorMap as ColorRow[];
 export const kyoshinColor = (v: number) => intensityToRgb(v, KYOSHIN_TABLE);
 const LOOKUP = buildLookup(colorMap as ColorRow[]);
-const BASE = 'https://kyoshin-proxy.nikonikosouta0713.workers.dev/data/map_img/RealTimeImg/jma_s';
+const BASE = window.kmoni
+  ? 'http://www.kmoni.bosai.go.jp/data/map_img/RealTimeImg/jma_s'
+  : '/kmoni/data/map_img/RealTimeImg/jma_s';
 const DELAY_SEC = 3;
 const RETRY_BACK = 2;
 const MIN_INTERVAL_MS = 1000;
@@ -104,3 +106,4 @@ export function startKyoshin(h: KyoshinHandlers): () => void {
   void tick();
   return () => { stopped = true; window.clearTimeout(timer); };
 }
+
