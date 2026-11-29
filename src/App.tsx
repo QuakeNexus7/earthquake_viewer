@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CSSProperties } from 'react';
 import { MapView } from './components/MapView';
@@ -44,12 +44,14 @@ import type { MetricsSnapshot } from './dev/metrics';
 import type { Quake, Station, TsunamiInfo } from './types/quake';
 import './App.css';
 type AppState = 1 | 2 | 3 | 4;
-const STATE_NAMES: Record<number, string> = { 1: '蟷ｳ蟶ｸ譎・, 2: 'EEW逋ｺ蝣ｱ荳ｭ', 3: '謠ｺ繧後・豢･豕｢邯咏ｶ壻ｸｭ', 4: '隧ｳ邏ｰ繝ｻ螻･豁ｴ' };
+const STATE_NAMES: Record<number, string> = { 1: '平常時', 2: 'EEW発報中', 3: '揺れ・津波継続中', 4: '詳細・履歴' };
 const EEW_PHASE_SEC = 60;
 const RETURN_TO_A_SEC = 120;
 const f1 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : '-');
 const fmtKm = (n: number) => (Number.isFinite(n) ? `${Math.round(n)}km` : '-');
-const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '荳肴・');const pad = (n: number) => String(n).padStart(2, '0');
+const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '不明');
+const THEME_ATTR: Record<string, string> = { 気象庁: 'jma', 独自: 'own', NHK: 'nhk' };
+const pad = (n: number) => String(n).padStart(2, '0');
 function fmtJst(ms: number, withDate: boolean) {
     const d = new Date(ms + 9 * 3600 * 1000);
     const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
@@ -99,7 +101,6 @@ function App() {
         }
     });
     const [history, setHistory] = useState<Quake[]>([]);
-    const [quakeInfoFocus, setQuakeInfoFocus] = useState<{ token: number; lat: number; lon: number; mj: number } | null>(null);
     const [eewAt, setEewAt] = useState<number | null>(null);
     const [now, setNow] = useState(() => performance.now());
     const [quakeStatus, setQuakeStatus] = useState<LoadStatus>('loading');
@@ -136,7 +137,7 @@ function App() {
         prevBoxesRef.current = rawBoxes;
         if (!kyoshinOn || rawBoxes.length === 0 || !hasNewBox(prev, rawBoxes))
             return;
-        if (settingsRef.current.autoZoomMode !== '閾ｪ蜍・ || state === 2 || state === 3)
+        if (settingsRef.current.autoZoomMode !== '自動' || state === 2 || state === 3)
             return;
         setShakeFitToken((t) => t + 1);
     }, [rawBoxes]);
@@ -155,7 +156,7 @@ function App() {
             id: `local-${shakeDetection.startedAtMs ?? first.triggeredAtMs}`,
             eventId: `local-${shakeDetection.startedAtMs ?? first.triggeredAtMs}`,
             originTime: new Date(shakeDetection.startedAtMs ?? first.triggeredAtMs).toISOString(),
-            epicenterName: '蠑ｷ髴・Δ繝九ち繝ｼ縺ｧ謠ｺ繧後ｒ讀懃衍',
+            epicenterName: '強震モニターで揺れを検知',
             latitudeDeg: NaN, longitudeDeg: NaN, depthKm: NaN, mj: NaN, mw: NaN,
             maxIntensityLabel: Number.isFinite(value) ? intensityLabel(value) : '-',
             maxIntensityValue: Number.isFinite(value) ? value : undefined,
@@ -203,7 +204,9 @@ function App() {
         saveSettings(next);
         setSettings(next);
     };
-    const [noticeOpen, setNoticeOpen] = useState(false);    useEffect(() => {
+    const [noticeOpen, setNoticeOpen] = useState(false);
+    useEffect(() => { document.documentElement.dataset.theme = THEME_ATTR[settings.colorTheme] ?? 'jma'; }, [settings.colorTheme]);
+    useEffect(() => {
         setState(1);
         setEewAt(null);
         setSelected(null);
@@ -219,9 +222,9 @@ function App() {
         setStationStatus('done');
         return connectRealtime({
             onEEW: emitEEW,
-            onQuake: (q) => { recordDataEvent('蝨ｰ髴・ュ蝣ｱ', Date.now()); setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount)); announceQuake(q); setQuakeInfoFocus((p) => ({ token: (p?.token ?? 0) + 1, lat: q.latitudeDeg, lon: q.longitudeDeg, mj: q.mj })); },
+            onQuake: (q) => { recordDataEvent('地震情報', Date.now()); setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount)); announceQuake(q); },
             onTsunami: (t) => { if (t)
-                recordDataEvent('豢･豕｢諠・ｱ', Date.now()); setTsunami(t); },
+                recordDataEvent('津波情報', Date.now()); setTsunami(t); },
             onStatus: (key, status, at) => setConn((prev) => ({ ...prev, [key]: { status, at: at ?? prev[key]?.at ?? null } })),
         }, () => settingsRef.current.reconnectSec);
     }, []);
@@ -256,14 +259,14 @@ function App() {
         setKyoshin({ readings, at, ok: true });
         setShakeDetection(detected);
         setLevelMethod(level);
-        recordDataEvent('蠑ｷ髴・Δ繝九ち繝ｼ', Date.now(), false);
+        recordDataEvent('強震モニター', Date.now(), false);
         recordKyoshinFrame(at, Date.now(), gapFrames);
         recordProcessing(performance.now() - t0);
     };
     useEffect(() => {
         return startKyoshin({
             onFrame: (readings, at) => processKyoshinFrame(readings, at),
-            onFail: () => { recordApiError('蠑ｷ髴・Δ繝九ち繝ｼ蜿門ｾ・); setKyoshin((p) => ({ ...p, ok: false })); },
+            onFail: () => { recordApiError('強震モニター取得'); setKyoshin((p) => ({ ...p, ok: false })); },
             getIntervalMs: () => settingsRef.current.kyoshinUpdateSec * 1000,
         });
     }, []);
@@ -281,8 +284,8 @@ function App() {
         const r = handleEEW(msg, id && last !== undefined ? { eventId: id, serial: last } : null);
         if (!r)
             return;
-        recordDataEvent(r.action === '蜑企勁' ? 'EEW蜿匁ｶ・ : 'EEW', Date.now());
-        if (r.action === '蜑企勁') {
+        recordDataEvent(r.action === '削除' ? 'EEW取消' : 'EEW', Date.now());
+        if (r.action === '削除') {
             const cur = liveRef.current;
             const known = cur?.eventId === id || eewListRef.current.some((x) => x.eventId === id);
             if (!known)
@@ -320,10 +323,10 @@ function App() {
         setLiveQuake(q);
         setSelected(null);
         setState(2);
-        if (r.action !== '譖ｴ譁ｰ' && settingsRef.current.autoZoomMode === '閾ｪ蜍・)
+        if (r.action !== '更新' && settingsRef.current.autoZoomMode === '自動')
             setFitToken((t) => t + 1);
         const s = settingsRef.current;
-        if (r.action === '譖ｴ譁ｰ') {
+        if (r.action === '更新') {
             if (audioOnRef.current && s.soundEffects)
                 void playSound(msg.isFinal ? 'eew-final' : 'eew-update');
             return;
@@ -389,7 +392,7 @@ function App() {
             ? (wall - Date.parse(liveQuake.originTime)) / 1000
             : eewAt === null ? null : (now - eewAt) / 1000;
     const tsu: TsunamiInfo | null = tsunami;
-    const hasTsunami = tsu !== null && tsu.label !== '豢･豕｢縺ｮ蠢・・縺ｪ縺・;
+    const hasTsunami = tsu !== null && tsu.label !== '津波の心配なし';
     useEffect(() => {
         if (state === 2 && elapsed !== null && elapsed >= EEW_PHASE_SEC)
             setState(3);
@@ -437,7 +440,7 @@ function App() {
         return () => window.clearInterval(t);
     }, []);
     const TSU_LABEL_RANK: Record<string, number> = {
-        '螟ｧ豢･豕｢隴ｦ蝣ｱ 逋ｺ陦ｨ': 3, '豢･豕｢隴ｦ蝣ｱ 逋ｺ陦ｨ': 2, '豢･豕｢豕ｨ諢丞ｱ 逋ｺ陦ｨ': 1, '豢･豕｢莠亥ｱ': 0, '豢･豕｢縺ｮ蠢・・縺ｪ縺・: 0,
+        '大津波警報 発表': 3, '津波警報 発表': 2, '津波注意報 発表': 1, '津波予報': 0, '津波の心配なし': 0,
     };
     const prevTsuRef = useRef<{
         rank: number;
@@ -470,7 +473,7 @@ function App() {
                 void playSound('tsunami-clear');
             }
         }
-        if (audioOn && rank === 0 && tsu?.label === '豢･豕｢莠亥ｱ' && !prevTsuPresentRef.current && settingsRef.current.soundEffects) {
+        if (audioOn && rank === 0 && tsu?.label === '津波予報' && !prevTsuPresentRef.current && settingsRef.current.soundEffects) {
             void playSound('tsunami-advisory');
         }
         prevTsuPresentRef.current = tsu != null;
@@ -695,15 +698,15 @@ function App() {
     const banner = (() => {
         if (state === 1 && localDetectedQuake && liveQuake === null) {
             const facts: string[][] = [
-                ['譁ｹ蠑・, '謠ｺ繧梧､懃衍'],
-                ['蛻､螳・, levelMethod.triggered
-                        ? (levelMethod.basis === '100gal' ? '繝ｬ繝吶Ν豕包ｼ・00gal・・ : '繝ｬ繝吶Ν豕慕嶌蠖難ｼ磯怫蠎ｦ謠帷ｮ暦ｼ・)
-                        : plumBoxes.length > 0 ? 'PLUM豕包ｼ育ｰ｡譏難ｼ・ : '-'],
-                ['讀懃衍隕ｳ貂ｬ轤ｹ', `${shakeDetection.activeStations.length}轤ｹ`],
+                ['方式', '揺れ検知'],
+                ['判定', levelMethod.triggered
+                        ? (levelMethod.basis === '100gal' ? 'レベル法（100gal）' : 'レベル法相当（震度換算）')
+                        : plumBoxes.length > 0 ? 'PLUM法（簡易）' : '-'],
+                ['検知観測点', `${shakeDetection.activeStations.length}点`],
             ];
             if (Number.isFinite(plumMax))
-                facts.push(['PLUM莠域ｸｬ・域怙螟ｧ・・, `謨ｰ蛟､髴・ｺｦ ${f1(plumMax)}`]);
-            return { text: '謠ｺ繧後ｒ讀懃衍', facts, bg: undefined, fg: undefined };
+                facts.push(['PLUM予測（最大）', `数値震度 ${f1(plumMax)}`]);
+            return { text: '揺れを検知', facts, bg: undefined, fg: undefined };
         }
         if ((state === 2 || state === 3) && quake) {
             const multi = eewEvents.length > 1 && eewSorted.length > 0;
@@ -711,31 +714,31 @@ function App() {
             const q = multi ? eewSorted[idx] : quake;
             const facts: string[][] = [];
             if (q.hasHypocenter !== false) {
-                facts.push(['髴・､ｮ', q.epicenterName], ['隕乗ｨ｡', `Mj ${f1(q.mj)}`], ['豺ｱ縺・, fmtKm(q.depthKm)]);
+                facts.push(['震央', q.epicenterName], ['規模', `Mj ${f1(q.mj)}`], ['深さ', fmtKm(q.depthKm)]);
             }
             else {
-                facts.push(['譁ｹ蠑・, q.method === 'plum' ? 'PLUM豕・ : q.method === 'level' ? '繝ｬ繝吶Ν豕・ : '髴・ｺ占ｦ∫ｴ譛ｪ遒ｺ螳・]);
+                facts.push(['方式', q.method === 'plum' ? 'PLUM法' : q.method === 'level' ? 'レベル法' : '震源要素未確定']);
             }
             if (q.maxIntensityLabel && q.maxIntensityLabel !== '-')
-                facts.push(['譛螟ｧ莠域ｸｬ髴・ｺｦ', q.maxIntensityLabel]);
+                facts.push(['最大予測震度', q.maxIntensityLabel]);
             if (q.isForecast !== undefined)
-                facts.push(['遞ｮ蛻･', q.isForecast ? '莠亥ｱ' : '隴ｦ蝣ｱ']);
+                facts.push(['種別', q.isForecast ? '予報' : '警報']);
             if (multi)
-                facts.push(['蜷梧凾逋ｺ蝣ｱ', `${eewEvents.length}髴・ｺ秦]);
+                facts.push(['同時発報', `${eewEvents.length}震源`]);
             return {
-                text: (quake.method === 'plum' ? '邱頑･蝨ｰ髴・溷ｱ・・LUM豕包ｼ・ : quake.method === 'level' ? '邱頑･蝨ｰ髴・溷ｱ・医Ξ繝吶Ν豕包ｼ・ : '邱頑･蝨ｰ髴・溷ｱ') ,
+                text: (quake.method === 'plum' ? '緊急地震速報（PLUM法）' : quake.method === 'level' ? '緊急地震速報（レベル法）' : '緊急地震速報') ,
                 facts, bg: maxColor?.bg ?? 'var(--accent)', fg: maxColor?.fg ?? 'var(--bg)',
                 pager: multi ? { index: idx, count: eewSorted.length } : undefined,
             };
         }
         if (tsunamiShown && tsu && tsunamiColor)
-            return { text: tsu.label, facts: [['莠域Φ鬮倥＆', fmtHeight(tsu.heightM)]], bg: tsunamiColor.bg, fg: tsunamiColor.fg };
-        return { text: '蝨ｰ髴・ュ蝣ｱ縺ｪ縺・, facts: [], bg: undefined, fg: undefined };
+            return { text: tsu.label, facts: [['予想高さ', fmtHeight(tsu.heightM)]], bg: tsunamiColor.bg, fg: tsunamiColor.fg };
+        return { text: '地震情報なし', facts: [], bg: undefined, fg: undefined };
     })();
     const connKeys: SourceKey[] = ['eew', 'tsunami', 'p2p'];
     const openCount = connKeys.filter((k) => conn[k]?.status === 'open').length;
     const lastAt = Math.max(0, ...connKeys.map((k) => conn[k]?.at ?? 0));
-    const connText = `驟堺ｿ｡ ${openCount}/${connKeys.length} 謗･邯・{lastAt ? ` ${fmtJst(lastAt, false)}` : ''}`;
+    const connText = `配信 ${openCount}/${connKeys.length} 接続${lastAt ? ` ${fmtJst(lastAt, false)}` : ''}`;
     const loading = [quakeStatus, stationStatus, mapStatus].some((s) => s === 'loading');
     const devOn = Object.entries(dev).filter(([, on]) => on).map(([name]) => name);
     const anyDevOn = devOn.length > 0;
@@ -752,39 +755,39 @@ function App() {
     const devValue = (name: string): string => {
         const m = metrics;
         if (!m)
-            return '險域ｸｬ髢句ｧ倶ｸｭ窶ｦ';
+            return '計測開始中…';
         switch (name) {
-            case '繝・・繧ｿ驕・ｻｶ縺ｮ逶｣隕・: return m.kyoshinLagSec === null ? '蜿嶺ｿ｡蠕・■' : `${m.kyoshinLagSec.toFixed(1)}遘抵ｼ亥ｼｷ髴・Δ繝九ち繝ｼ・荏;
-            case '繝・・繧ｿ謳榊､ｱ讀懃衍': return `谺關ｽ ${m.lostFrames}繝輔Ξ繝ｼ繝`;
-            case '譖ｴ譁ｰ繧ｿ繧､繝繧｢繧ｦ繝・: {
+            case 'データ遅延の監視': return m.kyoshinLagSec === null ? '受信待ち' : `${m.kyoshinLagSec.toFixed(1)}秒（強震モニター）`;
+            case 'データ損失検知': return `欠落 ${m.lostFrames}フレーム`;
+            case '更新タイムアウト': {
                 if (m.lastUpdateAtMs === null)
-                    return '蜿嶺ｿ｡蠕・■';
+                    return '受信待ち';
                 const age = Math.max(0, (Date.now() - m.lastUpdateAtMs) / 1000);
-                return age <= 15 ? `豁｣蟶ｸ・域怙邨よ峩譁ｰ ${age.toFixed(0)}遘貞燕・荏 : `繧ｿ繧､繝繧｢繧ｦ繝育桝縺・ｼ・{age.toFixed(0)}遘呈峩譁ｰ縺ｪ縺暦ｼ荏;
+                return age <= 15 ? `正常（最終更新 ${age.toFixed(0)}秒前）` : `タイムアウト疑い（${age.toFixed(0)}秒更新なし）`;
             }
-            case '繝・・繧ｿ蜆ｪ蜈亥ｺｦ險ｭ螳・: return 'EEW > 謠ｺ繧梧､懃衍 > 螻･豁ｴ驕ｸ謚橸ｼ郁｡ｨ遉ｺ縺ｮ蜆ｪ蜈磯・ｽ搾ｼ・;
-            case '繝ｪ繧｢繝ｫ繧ｿ繧､繝雋闕ｷ繝｢繝九ち繝ｼ': {
-                const load = m.frameAvgMs <= 20 ? '菴・ : m.frameAvgMs <= 40 ? '荳ｭ' : '鬮・;
-                return `雋闕ｷ ${load}・医ヵ繝ｬ繝ｼ繝蟷ｳ蝮・${m.frameAvgMs.toFixed(1)}ms / ${m.fps.toFixed(0)}fps・荏;
+            case 'データ優先度設定': return 'EEW > 揺れ検知 > 履歴選択（表示の優先順位）';
+            case 'リアルタイム負荷モニター': {
+                const load = m.frameAvgMs <= 20 ? '低' : m.frameAvgMs <= 40 ? '中' : '高';
+                return `負荷 ${load}（フレーム平均 ${m.frameAvgMs.toFixed(1)}ms / ${m.fps.toFixed(0)}fps）`;
             }
-            case '繝代ヵ繧ｩ繝ｼ繝槭Φ繧ｹ邨ｱ險・: return `蟷ｳ蝮・${m.avgFps.toFixed(0)}fps / 蜿嶺ｿ｡ ${m.totalEvents}莉ｶ / 繧ｨ繝ｩ繝ｼ ${m.jsErrors + m.apiErrors}莉ｶ`;
-            case 'JavaScript繧ｨ繝ｩ繝ｼ讀懃衍': return m.jsErrors === 0 ? '0莉ｶ' : `${m.jsErrors}莉ｶ・域怙邨・ ${m.lastJsError ?? ''}・荏;
-            case 'API繧ｨ繝ｩ繝ｼ讀懃衍': return m.apiErrors === 0 ? '0莉ｶ' : `${m.apiErrors}莉ｶ・域怙邨・ ${m.lastApiError ?? ''}・荏;
-            case 'WebSocket謗･邯夂憾諷・: return connText;
-            case 'FPS菴惹ｸ句ｱ･豁ｴ': return m.fpsDrops === 0 ? '菴惹ｸ九↑縺・ : `${m.fpsDrops}蝗橸ｼ域怙菴・${m.minFps?.toFixed(0) ?? '-'}fps・荏;
-            case '繝・・繧ｿ蜿嶺ｿ｡螻･豁ｴ': return m.history.length === 0 ? '縺ｪ縺・ : m.history.slice(0, 3).map((h) => `${fmtJst(h.atMs, false)} ${h.kind}`).join(' / ');
-            case '謠冗判蜃ｦ逅・凾髢・: return `蟷ｳ蝮・俣髫・${m.frameAvgMs.toFixed(1)}ms / 譛螟ｧ ${m.frameMaxMs.toFixed(0)}ms`;
-            case '繝｡繝｢繝ｪ謗ｨ遘ｻ': return m.memMB === null ? '髱槫ｯｾ蠢懶ｼ・erformance.memory縺ｪ縺暦ｼ・ : `${m.memMB.toFixed(0)}MB・域怙蟆・${m.memMinMB?.toFixed(0) ?? '-'} / 譛螟ｧ ${m.memMaxMB?.toFixed(0) ?? '-'}・荏;
-            case '譛邨よ峩譁ｰ譎ょ綾': return m.lastUpdateAtMs === null ? '窶・ : fmtJst(m.lastUpdateAtMs, true);
-            case '蜃ｦ逅・凾髢楢ｨ域ｸｬ': return m.procLastMs === null ? '譛ｪ蜃ｦ逅・ : `譛邨・${m.procLastMs.toFixed(1)}ms / 蟷ｳ蝮・${m.procAvgMs.toFixed(1)}ms / 譛螟ｧ ${m.procMaxMs.toFixed(1)}ms`;
-            default: return '窶・;
+            case 'パフォーマンス統計': return `平均 ${m.avgFps.toFixed(0)}fps / 受信 ${m.totalEvents}件 / エラー ${m.jsErrors + m.apiErrors}件`;
+            case 'JavaScriptエラー検知': return m.jsErrors === 0 ? '0件' : `${m.jsErrors}件（最終: ${m.lastJsError ?? ''}）`;
+            case 'APIエラー検知': return m.apiErrors === 0 ? '0件' : `${m.apiErrors}件（最終: ${m.lastApiError ?? ''}）`;
+            case 'WebSocket接続状態': return connText;
+            case 'FPS低下履歴': return m.fpsDrops === 0 ? '低下なし' : `${m.fpsDrops}回（最低 ${m.minFps?.toFixed(0) ?? '-'}fps）`;
+            case 'データ受信履歴': return m.history.length === 0 ? 'なし' : m.history.slice(0, 3).map((h) => `${fmtJst(h.atMs, false)} ${h.kind}`).join(' / ');
+            case '描画処理時間': return `平均間隔 ${m.frameAvgMs.toFixed(1)}ms / 最大 ${m.frameMaxMs.toFixed(0)}ms`;
+            case 'メモリ推移': return m.memMB === null ? '非対応（performance.memoryなし）' : `${m.memMB.toFixed(0)}MB（最小 ${m.memMinMB?.toFixed(0) ?? '-'} / 最大 ${m.memMaxMB?.toFixed(0) ?? '-'}）`;
+            case '最終更新時刻': return m.lastUpdateAtMs === null ? '—' : fmtJst(m.lastUpdateAtMs, true);
+            case '処理時間計測': return m.procLastMs === null ? '未処理' : `最終 ${m.procLastMs.toFixed(1)}ms / 平均 ${m.procAvgMs.toFixed(1)}ms / 最大 ${m.procMaxMs.toFixed(1)}ms`;
+            default: return '—';
         }
     };
     return (<div className={`app${layoutB ? ' eew' : ''}${banner.bg ? ' alert' : ''}${devOn.length > 0 ? ' dev-open' : ''}`} style={banner.bg ? ({ '--level': banner.bg } as CSSProperties) : undefined}>
       {noticeOpen && <StartupNotice onClose={() => setNoticeOpen(false)}/>}
       <header className="header">
-        <div className="app-title">蝨ｰ髴・ュ蝣ｱ</div>
-        {state !== 4 && <span className="state-chip">{state === 1 && localDetectedQuake && liveQuake === null ? '謠ｺ繧梧､懃衍荳ｭ' : STATE_NAMES[state]}</span>}
+        <div className="app-title">地震情報</div>
+        {state !== 4 && <span className="state-chip">{state === 1 && localDetectedQuake && liveQuake === null ? '揺れ検知中' : STATE_NAMES[state]}</span>}
         <div className="spacer"/>
         <button type="button" className={`pill${showAllPoints ? ' on' : ''}`} aria-pressed={showAllPoints} onClick={() => {
             const n = !showAllPoints;
@@ -794,16 +797,16 @@ function App() {
             }
             catch { }
         }}>
-          蜈ｨ隕ｳ貂ｬ轤ｹ {showAllPoints ? 'ON' : 'OFF'}
+          全観測点 {showAllPoints ? 'ON' : 'OFF'}
         </button>
       </header>
 
 
       <div className="main">
         <aside className="left-menu">
-          <div className="left-title">蝨ｰ髴・ュ蝣ｱ</div>
+          <div className="left-title">地震情報</div>
           {tsunamiShown && tsu && <TsunamiPanel info={tsu} nowMs={wall}/>}
-          {banner.text !== '蝨ｰ髴・ュ蝣ｱ縺ｪ縺・ && !(tsunamiShown && tsu && banner.text === tsu.label) && (<section className="card alert-card pager-host" aria-label="騾溷ｱ">
+          {banner.text !== '地震情報なし' && !(tsunamiShown && tsu && banner.text === tsu.label) && (<section className="card alert-card pager-host" aria-label="速報">
               <div className="alert-card-inner" style={banner.bg ? { background: banner.bg, color: banner.fg } : undefined}>
                 <div className="alert-card-title">{banner.text}</div>
                 {banner.facts.length > 0 && (<dl className="alert-card-facts">
@@ -837,7 +840,7 @@ function App() {
                 shown += items.length;
                 const c = INTENSITY_COLORS[g.label];
                 nodes.push(<div key={`g-${g.label}`} className="shake-group">
-                  <div className="shake-group-head" style={c ? { background: c.bg, color: c.fg } : undefined}>髴・ｺｦ{g.label}</div>
+                  <div className="shake-group-head" style={c ? { background: c.bg, color: c.fg } : undefined}>震度{g.label}</div>
                   <div className="shake-places">
                     {items.map((st) => {
                         const pref = prefectureOfStation(st.code);
@@ -847,12 +850,12 @@ function App() {
                 </div>);
             }
             const rest = all.length - shown;
-            return (<section className="card shake-card" aria-label="謠ｺ繧梧､懃衍" role="status" aria-live="polite">
-                <div className="shake-card-title">謠ｺ繧後ｒ讀懃衍</div>
+            return (<section className="card shake-card" aria-label="揺れ検知" role="status" aria-live="polite">
+                <div className="shake-card-title">揺れを検知</div>
                 {nodes}
-                {rest > 0 && <div className="shake-card-sub">縺ｻ縺宮rest}轤ｹ</div>}
-                <div className="shake-card-sub">{fmtJst(wall, true)} 迴ｾ蝨ｨ繝ｻ讀懃衍{all.length}轤ｹ</div>
-                <div className="shake-card-note">蠑ｷ髴・Δ繝九ち繝ｼ縺ｫ繧医ｋ蜿り・｡ｨ遉ｺ縺ｧ縺・/div>
+                {rest > 0 && <div className="shake-card-sub">ほか{rest}点</div>}
+                <div className="shake-card-sub">{fmtJst(wall, true)} 現在・検知{all.length}点</div>
+                <div className="shake-card-note">強震モニターによる参考表示です</div>
               </section>);
         })()}
           {(state === 2 || state === 3) && eewEvents.length >= 2 && (() => {
@@ -862,12 +865,12 @@ function App() {
             const c = e.maxIntensityLabel ? INTENSITY_COLORS[e.maxIntensityLabel] : undefined;
             const active = quake?.eventId === e.eventId;
             return (<section className="card pager-host">
-                <h2>逋ｺ逕滉ｸｭ縺ｮ蝨ｰ髴・<span className="label">{eewEvents.length}莉ｶ</span></h2>
+                <h2>発生中の地震 <span className="label">{eewEvents.length}件</span></h2>
                 <div className="multi-list">
                   <button key={e.eventId ?? e.id} type="button" className={`multi-row${active ? ' active' : ''}`} onClick={() => setFocusEventId(active ? null : (e.eventId ?? null))}>
                     <span className="multi-int" style={c ? { background: c.bg, color: c.fg } : undefined}>{e.maxIntensityLabel ?? '-'}</span>
                     <span className="multi-name">{e.epicenterName}</span>
-                    <span className="multi-sub">M{f1(e.mj)}{e.reportNumber !== undefined ? ` 隨ｬ${e.reportNumber}蝣ｱ` : ''}</span>
+                    <span className="multi-sub">M{f1(e.mj)}{e.reportNumber !== undefined ? ` 第${e.reportNumber}報` : ''}</span>
                   </button>
                 </div>
                 <Pager index={idx} count={n}/>
@@ -875,7 +878,7 @@ function App() {
         })()}
 
           <section className="card history">
-            <h2 className="history-title">蝨ｰ髴・ｱ･豁ｴ</h2>
+            <h2 className="history-title">地震履歴</h2>
             <div className="history-list">
               {history.map((q) => {
             const hc = q.maxIntensityLabel ? INTENSITY_COLORS[q.maxIntensityLabel] : undefined;
@@ -885,7 +888,7 @@ function App() {
                       <span className="h-place">{q.epicenterName}</span>
                       <span className="h-time">{fmtJst(Date.parse(q.originTime), true)}</span>
                     </span>
-                    <span className="hrow-meta">豺ｱ縺・{fmtKm(q.depthKm)}<br />Mj :{f1(q.mj)}</span>
+                    <span className="hrow-meta">深さ:{fmtKm(q.depthKm)}<br />Mj :{f1(q.mj)}</span>
                   </button>);
         })}
             </div>
@@ -893,17 +896,17 @@ function App() {
         </aside>
 
         <div className="map-area" id="map-area">
-          <MapView zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '閾ｪ蜍・} animateFit={settings.zoomAnim === '貊代ｉ縺・} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} newQuakeInfo={quakeInfoFocus} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
+          <MapView zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
           {kyoshinOn && <KyoshinLegend />}
           <div className="map-clock">{fmtJst(wall, true)}</div>
         </div>
 
         <div className="map-controls">
-          <button type="button" className="fit" aria-label="蜈ｨ蝗ｽ陦ｨ遉ｺ" onClick={resetView}><Icon src={fitIcon} size={24}/></button>
-          <button type="button" aria-label="諡｡螟ｧ" onClick={zoomIn}>・・/button>
+          <button type="button" className="fit" aria-label="全国表示" onClick={resetView}><Icon src={fitIcon} size={24}/></button>
+          <button type="button" aria-label="拡大" onClick={zoomIn}>＋</button>
           <div className="zoom-label">{Math.round(100 * Math.pow(2, zoom - 7))}%</div>
-          <button type="button" aria-label="邵ｮ蟆・ onClick={zoomOut}>・・/button>
-          <button type="button" aria-label="險ｭ螳・ onClick={() => setSettingsOpen(true)}><Icon src={settingsIcon} size={20}/></button>
+          <button type="button" aria-label="縮小" onClick={zoomOut}>－</button>
+          <button type="button" aria-label="設定" onClick={() => setSettingsOpen(true)}><Icon src={settingsIcon} size={20}/></button>
         </div>
       </div>
 
@@ -914,15 +917,14 @@ function App() {
         </aside>)}
 
       {!audioOn && !loading && (<div className="voice-dialog" role="dialog">
-          <p>隴ｦ蝣ｱ髻ｳ繝ｻ蜉ｹ譫憺浹繧剃ｽｿ縺・↓縺ｯ縲・浹螢ｰ繧丹N縺ｫ縺励※縺上□縺輔＞</p>
-          <button type="button" onClick={() => { void enableAudio().then(() => setAudioOn(true)); }}>髻ｳ螢ｰ繧丹N縺ｫ縺吶ｋ</button>
+          <p>警報音・効果音を使うには、音声をONにしてください</p>
+          <button type="button" onClick={() => { void enableAudio().then(() => setAudioOn(true)); }}>音声をONにする</button>
         </div>)}
       <LoadingScreen done={!loading} items={[
-            { label: '蝨ｰ髴・ョ繝ｼ繧ｿ', status: quakeStatus },
-            { label: '隕ｳ貂ｬ轤ｹ繝・・繧ｿ', status: stationStatus },
-            { label: '蝨ｰ蝗ｳ', status: mapStatus },
+            { label: '地震データ', status: quakeStatus },
+            { label: '観測点データ', status: stationStatus },
+            { label: '地図', status: mapStatus },
         ]}/>
     </div>);
 }
 export default App;
-
