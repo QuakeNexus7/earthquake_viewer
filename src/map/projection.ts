@@ -46,6 +46,6 @@ export const ZOOM_STEPS = [
   { pct: 400, zoom: 12 },
 ] as const;
 export const DEFAULT_ZOOM_INDEX = 2;
-export const MIN_ZOOM = 5;
+export const MIN_ZOOM = 4;
 export const MAX_ZOOM = 12;
 export const DEFAULT_ZOOM = 7;

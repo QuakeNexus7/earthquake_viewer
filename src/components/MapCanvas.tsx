@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { bestAvailable, levelFor, loadLevel } from '../map/vectorMap';
 import { areaLevelFor, bestAreaAvailable, loadAreaLevel } from '../map/areaMap';
 import { coastPath, loadCoast } from '../map/coastMap';
+import { loadWorld, worldAvailable } from '../map/worldMap';
 import { latLonToSvg } from '../map/projection';
 import { INTENSITY_COLORS, intensityLabel } from '../constants/colors';
 import { kyoshinColor } from '../data/kyoshinSource';
@@ -78,7 +79,7 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
     // 起動時に全ての詳細な地図データ (県境・地域) を先に読み込んでおく。読み込み後の操作を止めないため
     const allLevels = [0, 1, 2, 3].map((i) => loadLevel(i));
     const allAreas = [0, 1, 2].map((i) => loadAreaLevel(i));
-    Promise.all([...allLevels, ...allAreas]).then(() => {
+    Promise.all([...allLevels, ...allAreas, loadWorld()]).then(() => {
       if (!alive)
         return;
       setVer((v) => v + 1);
@@ -122,6 +123,18 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
       const areas = bestAreaAvailable(areaLvl);
       ctx.setTransform(dpr * s, 0, 0, dpr * s, -vx * s * dpr, -vy * s * dpr);
       ctx.lineJoin = 'round';
+      // 世界の国境 (海外) を日本の地図の下に細い線で描く
+      const world = worldAvailable();
+      if (world) {
+        ctx.strokeStyle = '#3d5068';
+        ctx.lineWidth = 0.8 / s;
+        for (const w of world) {
+          const b = w.b;
+          if (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)
+            continue;
+          ctx.stroke(w.path);
+        }
+      }
       if (areas) {
         for (const f of areas) {
           const b = f.b;
@@ -177,6 +190,48 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
           }
         }
       }
+      // 強震モニターの点: 地図の上・震源とスクエアの下に描く
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffffff';
+      for (const d of prepared) {
+        const x = (d.x - vx) * s, y = (d.y - vy) * s;
+        if (x < -6 || y < -6 || x > width + 6 || y > height + 6)
+          continue;
+        // 強震モニターの観測点: 通常は小さく控えめに、揺れを検知した点だけ大きく縁取りする
+        ctx.globalAlpha = d.active ? 1 : hasTsunamiCoasts ? 0.3 : 0.7;
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(x, y, d.active ? 4.5 : 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        if (d.active) {
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      const labelMin = s >= 5 ? 0.5 : s >= 2.5 ? 1.5 : 3.5;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 8.5px "BIZ UDPGothic", "Yu Gothic UI", sans-serif';
+      for (const d of prepared) {
+        if (d.value < labelMin)
+          continue;
+        const x = (d.x - vx) * s, y = (d.y - vy) * s;
+        if (x < -12 || y < -12 || x > width + 12 || y > height + 12)
+          continue;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(x, y, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.fillStyle = badgeTextColor(d.color);
+        ctx.fillText(shortIntensityLabel(d.value), x, y + 0.5);
+      }
+      ctx.globalAlpha = 1;
       // 震源のX (震度の四角より下に描く)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       for (const e of epicenters) {
@@ -240,47 +295,6 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
         }
         ctx.globalAlpha = 1;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = '#ffffff';
-      for (const d of prepared) {
-        const x = (d.x - vx) * s, y = (d.y - vy) * s;
-        if (x < -6 || y < -6 || x > width + 6 || y > height + 6)
-          continue;
-        // 強震モニターの観測点: 通常は小さく控えめに、揺れを検知した点だけ大きく縁取りする
-        ctx.globalAlpha = d.active ? 1 : hasTsunamiCoasts ? 0.3 : 0.7;
-        ctx.fillStyle = d.color;
-        ctx.beginPath();
-        ctx.arc(x, y, d.active ? 4.5 : 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        if (d.active) {
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        }
-      }
-      ctx.globalAlpha = 1;
-      const labelMin = s >= 5 ? 0.5 : s >= 2.5 ? 1.5 : 3.5;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = 'bold 8.5px "BIZ UDPGothic", "Yu Gothic UI", sans-serif';
-      for (const d of prepared) {
-        if (d.value < labelMin)
-          continue;
-        const x = (d.x - vx) * s, y = (d.y - vy) * s;
-        if (x < -12 || y < -12 || x > width + 12 || y > height + 12)
-          continue;
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = d.color;
-        ctx.beginPath();
-        ctx.arc(x, y, 9.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = '#ffffff';
-        ctx.stroke();
-        ctx.fillStyle = badgeTextColor(d.color);
-        ctx.fillText(shortIntensityLabel(d.value), x, y + 0.5);
-      }
-      ctx.globalAlpha = 1;
       if (tsunamiCoasts) {
         ctx.setTransform(dpr * s, 0, 0, dpr * s, -vx * s * dpr, -vy * s * dpr);
         ctx.lineCap = 'round';

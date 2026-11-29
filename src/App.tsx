@@ -6,6 +6,7 @@ import type { QuakeOverlay } from './components/MapView';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TsunamiPanel } from './components/TsunamiPanel';
 import { LoadingScreen } from './components/LoadingScreen';
+import { UpdateWatcher } from './components/UpdateWatcher';
 import { StartupNotice } from './components/StartupNotice';
 import type { LoadStatus } from './components/LoadingScreen';
 import { Icon } from './components/Icon';
@@ -945,6 +946,7 @@ function App() {
           {devOn.map((n) => <div key={n}>{n}: {devValue(n)}</div>)}
         </aside>)}
 
+      <UpdateWatcher/>
       <LoadingScreen done={!loading} items={[
             { label: '地震データ', status: quakeStatus },
             { label: '観測点データ', status: stationStatus },

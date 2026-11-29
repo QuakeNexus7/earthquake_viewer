@@ -13,16 +13,23 @@ export function LoadingScreen({ items, done }: Props) {
   useEffect(() => {
     if (!done)
       return;
-    const id = window.setTimeout(() => setGone(true), 300);
+    const id = window.setTimeout(() => setGone(true), 400);
     return () => window.clearTimeout(id);
   }, [done]);
   if (gone)
     return null;
+  const finished = items.filter((it) => it.status !== 'loading').length;
+  const percent = items.length === 0 ? 0 : Math.round((finished / items.length) * 100);
   return (<div className={`loading-screen${done ? ' fade' : ''}`} role="status" aria-live="polite">
-   <div className="loading-title">地震情報</div>
-   <div className="loading-text">データを読み込んでいます</div>
-   <ul className="loading-list">
-    {items.map((it) => (<li key={it.label}><span>{it.label}</span><span>{STATUS_TEXT[it.status]}</span></li>))}
-   </ul>
+   <div className="loading-body">
+    <div className="loading-brand">地震情報</div>
+    <div className="loading-bar" aria-hidden="true"><span style={{ width: `${percent}%` }}/></div>
+    <ul className="loading-list">
+     {items.map((it) => (<li key={it.label} className={`st-${it.status}`}>
+       <span className="loading-label">{it.label}</span>
+       <span className="loading-status">{STATUS_TEXT[it.status]}</span>
+     </li>))}
+    </ul>
+   </div>
   </div>);
 }

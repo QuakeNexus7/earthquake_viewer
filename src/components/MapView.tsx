@@ -84,10 +84,18 @@ const casing = (tone: {
   fg: string;
 }) => (tone.fg === '#FFFFFF' ? '#FFFFFF' : '#000000');
 const FLY_TO_ZOOM = 9;
-const clampCenterToJapan = (c: Point, vw: number, vh: number): Point => ({
-  x: Math.min(Math.max(c.x, JAPAN_CENTER.x - JAPAN_BOX.width / 2 - vw / 2), JAPAN_CENTER.x + JAPAN_BOX.width / 2 + vw / 2),
-  y: Math.min(Math.max(c.y, JAPAN_CENTER.y - JAPAN_BOX.height / 2 - vh / 2), JAPAN_CENTER.y + JAPAN_BOX.height / 2 + vh / 2),
-});
+// 地図を動かせる範囲は世界全体 (経度 -180〜180、緯度 -85〜85) の中だけにする
+const WORLD_X0 = latLonToSvg(0, -180).x;
+const WORLD_X1 = latLonToSvg(0, 180).x;
+const WORLD_Y0 = latLonToSvg(85, 0).y;
+const WORLD_Y1 = latLonToSvg(-85, 0).y;
+const clampCenterToJapan = (c: Point, vw: number, vh: number): Point => {
+  const W = WORLD_X1 - WORLD_X0, H = WORLD_Y1 - WORLD_Y0;
+  // 表示範囲が世界より大きい場合は中央に固定する
+  const x = vw >= W ? (WORLD_X0 + WORLD_X1) / 2 : Math.min(Math.max(c.x, WORLD_X0 + vw / 2), WORLD_X1 - vw / 2);
+  const y = vh >= H ? (WORLD_Y0 + WORLD_Y1) / 2 : Math.min(Math.max(c.y, WORLD_Y0 + vh / 2), WORLD_Y1 - vh / 2);
+  return { x, y };
+};
 const textWidth = (t: string) => Array.from(t).reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 15 : 9), 14);
 const boxDetail = (b: ShakeBox) => `| ${b.stationCount}点${b.plumValue !== undefined ? ` | PLUM ${b.plumValue.toFixed(1)}` : ''}`;
 const BADGE_H = 26;
