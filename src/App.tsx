@@ -44,7 +44,6 @@ import type { MetricsSnapshot } from './dev/metrics';
 import type { Quake, Station, TsunamiInfo } from './types/quake';
 import './App.css';
 type AppState = 1 | 2 | 3 | 4;
-const STATE_NAMES: Record<number, string> = { 1: '平常時', 2: 'EEW発報中', 3: '揺れ・津波継続中', 4: '詳細・履歴' };
 const EEW_PHASE_SEC = 60;
 // 震度速報を表示する秒数。経過後は元の表示 (P/S波の描画など) に戻す
 const SCALE_PROMPT_SHOW_MS = 5000;
@@ -100,7 +99,7 @@ function App() {
     const [levelMethod, setLevelMethod] = useState<LevelMethodResult>({
         exactStations: [], proxyStations: [], triggered: false, basis: 'none',
     });
-    const [showAllPoints, setShowAllPoints] = useState<boolean>(() => {
+    const [showAllPoints] = useState<boolean>(() => {
         try {
             return localStorage.getItem('quake-app-show-all-points') !== 'off';
         }
