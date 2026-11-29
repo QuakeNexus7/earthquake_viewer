@@ -30,3 +30,5 @@ coverage/
 .vitest/
 .cache/
 *.tsbuildinfo
+
+kyoshin-proxy/
