@@ -672,7 +672,6 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
       </g>);
     })}
     {quakes.map((quake, qi) => {
-      const epi = toPx(latLonToSvg(quake.latDeg, quake.lonDeg));
       return (<g key={`quake-${qi}`}>
       {quake.faultLine && quake.faultLine.length > 1 && (<polyline points={quake.faultLine.map(([la, lo]) => { const p = toPx(latLonToSvg(la, lo)); return `${p.x},${p.y}`; }).join(' ')} fill="none" stroke="#FF2800" strokeOpacity={0.55} strokeWidth={Math.max(14, 110 * 1000 * SCALE * s / Math.cos((35 * Math.PI) / 180))} strokeLinecap="round" strokeLinejoin="round"/>)}
       {quake.sRadiusKm !== null && (<polygon points={wavePoints(quake.latDeg, quake.lonDeg, quake.sRadiusKm)} fill="#FF2800" fillOpacity={tsunamiOn ? 0 : 0.04} stroke="#FF2800" strokeOpacity={tsunamiOn ? 0.55 : 1} strokeWidth={tsunamiOn ? 1.5 : 2.5}/>)}

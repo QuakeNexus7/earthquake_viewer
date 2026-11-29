@@ -36,7 +36,7 @@ import type { KyoshinReading } from './calc/kyoshin';
 import { INTENSITY_COLORS, TSUNAMI_COLORS, intensityLabel } from './constants/colors';
 import { clampSetting, loadSettings, saveSettings } from './settings/settings';
 import type { SettingKey, Settings } from './settings/settings';
-import { enableAudio, playEEWSound, stopAllVoiceAudio } from './voice/voice';
+import { playEEWSound, stopAllVoiceAudio } from './voice/voice';
 import { playSound, stopAllSounds, type SoundId } from './voice/sounds';
 import { scaleOfLabel } from './constants/colors';
 import { getMetricsSnapshot, recordApiError, recordDataEvent, recordKyoshinFrame, recordProcessing, startMetrics } from './dev/metrics';
@@ -64,7 +64,7 @@ function App() {
     const [settings, setSettings] = useState<Settings>(() => loadSettings());
     const [dev, setDev] = useState<Record<string, boolean>>({});
     const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null);
-    const [audioOn, setAudioOn] = useState(false);
+    const [audioOn] = useState(false);
     const [zoom, setZoom] = useState(DEFAULT_ZOOM);
     const [center, setCenter] = useState<Point>(JAPAN_CENTER);
     const [fitToken, setFitToken] = useState(0);
