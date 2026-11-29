@@ -205,7 +205,6 @@ function App() {
         setSettings(next);
     };
     const [noticeOpen, setNoticeOpen] = useState(false);
-    useEffect(() => { document.documentElement.dataset.theme = THEME_ATTR[settings.colorTheme] ?? 'jma'; }, [settings.colorTheme]);
     useEffect(() => {
         setState(1);
         setEewAt(null);
