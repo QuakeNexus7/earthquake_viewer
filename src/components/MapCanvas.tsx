@@ -74,10 +74,19 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
   }), [dots]);
   useEffect(() => {
     let alive = true;
-    loadLevel(0).then(() => { if (alive) {
-      onReady?.(true);
+    // 県の境界と地域データの両方が読み終わり、最初の描画まで済んでから「準備完了」とする
+    // 起動時に全ての詳細な地図データ (県境・地域) を先に読み込んでおく。読み込み後の操作を止めないため
+    const allLevels = [0, 1, 2, 3].map((i) => loadLevel(i));
+    const allAreas = [0, 1, 2].map((i) => loadAreaLevel(i));
+    Promise.all([...allLevels, ...allAreas]).then(() => {
+      if (!alive)
+        return;
       setVer((v) => v + 1);
-    } }).catch(() => onReady?.(false));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (alive)
+          onReady?.(true);
+      }));
+    }).catch(() => { if (alive) onReady?.(false); });
     loadLevel(want).then(() => { if (alive)
       setVer((v) => v + 1); }).catch(() => { });
     loadAreaLevel(areaWant).then(() => { if (alive)
@@ -238,13 +247,16 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
         const x = (d.x - vx) * s, y = (d.y - vy) * s;
         if (x < -6 || y < -6 || x > width + 6 || y > height + 6)
           continue;
-        ctx.globalAlpha = d.active ? 1 : hasTsunamiCoasts ? 0.3 : 0.55;
+        // 強震モニターの観測点: 通常は小さく控えめに、揺れを検知した点だけ大きく縁取りする
+        ctx.globalAlpha = d.active ? 1 : hasTsunamiCoasts ? 0.3 : 0.7;
         ctx.fillStyle = d.color;
         ctx.beginPath();
-        ctx.arc(x, y, d.active ? 3.5 : 1.8, 0, Math.PI * 2);
+        ctx.arc(x, y, d.active ? 4.5 : 2.2, 0, Math.PI * 2);
         ctx.fill();
-        if (d.active)
+        if (d.active) {
+          ctx.lineWidth = 1.2;
           ctx.stroke();
+        }
       }
       ctx.globalAlpha = 1;
       const labelMin = s >= 5 ? 0.5 : s >= 2.5 ? 1.5 : 3.5;

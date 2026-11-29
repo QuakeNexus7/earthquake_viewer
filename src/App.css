@@ -1,5 +1,5 @@
 
-.app { --card-bg:var(--card, color-mix(in srgb, var(--text) 5%, var(--panel))); --header-h:48px; --banner-h:0px;  --timeline-h:0px; --menu-w:clamp(440px, 28vw, 560px);
+.app { --card-bg:var(--card, color-mix(in srgb, var(--text) 5%, var(--panel))); --header-h:0px; --banner-h:0px;  --timeline-h:0px; --menu-w:clamp(440px, 28vw, 560px);
        --a-int-size:36px; --a-cd-size:32px; --b-int-size:48px; --b-cd-size:56px;
        --r:2px; --float-bg:color-mix(in srgb, var(--panel) 90%, transparent); --float-shadow:0 2px 10px rgba(15,23,42,.14);
        height:100%; display:flex; flex-direction:column; user-select:none;
@@ -52,7 +52,7 @@
              display:flex; flex-direction:column; gap:12px; overflow:hidden; }
 .map-area { flex:1 1 62%; min-width:0; position:relative; background:var(--sea, var(--bg)); }
 /* 地図の配色 (暗い背景・白い県境) */
-.map-area { --sea:#0c1d31; --land:#2c3c39; --land-line:#e8eef5; }
+.map-area { --sea:#0c1d31; --land:#0c1d31; --land-line:#e8eef5; }
 .map-view { position:absolute; inset:0; overflow:hidden; cursor:grab; touch-action:none; }
 .map-view:active { cursor:grabbing; }
 .map-view svg, .map-view canvas { display:block; }

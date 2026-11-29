@@ -388,14 +388,25 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     if (requestFit('EEW', f.minX, f.maxX, f.minY, f.maxY))
       trackedRef.current = { id: focusEventId, score: q.maxIntensityValue ?? 0 };
   }, [focusEventId]);
+  const firstFlyRef = useRef(true);
   // 履歴で地震を選んだら、その震源付近へ移動する (優先度に関係なく移動し、手動操作の保留も解除する)
   useEffect(() => {
     if (!flyTo || !Number.isFinite(flyTo.lat) || !Number.isFinite(flyTo.lon))
       return;
-    manualHoldRef.current = 0;
+    // 移動中・移動後しばらくは、全国表示などの自動の表示切り替えで上書きされないよう保留する
+    manualHoldRef.current = performance.now() + FIT_MANUAL_HOLD_MS;
+    setTrackUi((u) => ({ ...u, holdUntil: manualHoldRef.current }));
     const p = latLonToSvg(flyTo.lat, flyTo.lon);
     const v = view.current;
-    setGoal(FLY_TO_ZOOM, clampCenterToJapan(p, v.size.w / (v.s0 * Math.pow(2, FLY_TO_ZOOM - 7)), v.size.h / (v.s0 * Math.pow(2, FLY_TO_ZOOM - 7))));
+    const c = clampCenterToJapan(p, v.size.w / (v.s0 * Math.pow(2, FLY_TO_ZOOM - 7)), v.size.h / (v.s0 * Math.pow(2, FLY_TO_ZOOM - 7)));
+    // 起動直後の初回は、アニメーションなしで即座に震源へ移動する。2回目以降はなめらかに移動する
+    if (firstFlyRef.current) {
+      firstFlyRef.current = false;
+      latest.current.onFit(FLY_TO_ZOOM, c);
+      cancelAnim();
+      return;
+    }
+    setGoal(FLY_TO_ZOOM, c);
   }, [flyTo]);
   useEffect(() => {
     if (shakeFitToken === 0)

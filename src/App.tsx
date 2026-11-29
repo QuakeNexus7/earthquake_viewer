@@ -279,6 +279,8 @@ function App() {
             return;
         setSelected(last);
         setState(4);
+        if (Number.isFinite(last.latitudeDeg) && Number.isFinite(last.longitudeDeg))
+            setFlyTo({ lat: last.latitudeDeg, lon: last.longitudeDeg });
     }, [state, liveQuake, localDetectedQuake, history[0]?.id]);
     useEffect(() => {
         let alive = true;
@@ -828,21 +830,6 @@ function App() {
     };
     return (<div className={`app${layoutB ? ' eew' : ''}${banner.bg ? ' alert' : ''}${devOn.length > 0 ? ' dev-open' : ''}`} style={banner.bg ? ({ '--level': banner.bg } as CSSProperties) : undefined}>
       {noticeOpen && <StartupNotice onClose={() => setNoticeOpen(false)}/>}
-      <header className="header">
-        <div className="app-title">地震情報</div>
-        {state !== 4 && <span className="state-chip">{state === 1 && localDetectedQuake && liveQuake === null ? '揺れ検知中' : STATE_NAMES[state]}</span>}
-        <div className="spacer"/>
-        <button type="button" className={`pill${showAllPoints ? ' on' : ''}`} aria-pressed={showAllPoints} onClick={() => {
-            const n = !showAllPoints;
-            setShowAllPoints(n);
-            try {
-                localStorage.setItem('quake-app-show-all-points', n ? 'on' : 'off');
-            }
-            catch { }
-        }}>
-          全観測点 {showAllPoints ? 'ON' : 'OFF'}
-        </button>
-      </header>
 
 
       <div className="main">
