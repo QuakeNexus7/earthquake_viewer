@@ -6,7 +6,7 @@ export const KYOSHIN_POINTS = pointsJson as KyoshinPoint[];
 export const KYOSHIN_TABLE = colorMap as ColorRow[];
 export const kyoshinColor = (v: number) => intensityToRgb(v, KYOSHIN_TABLE);
 const LOOKUP = buildLookup(colorMap as ColorRow[]);
-const WORKER = 'https://kyoshin-proxy.nikonikosouta0713.workers.dev/?path=';
+const WORKER = 'https://quake-kmoni.quakenexus.workers.dev/?path=';
 const BASE = '/data/map_img/RealTimeImg/jma_s';
 const DELAY_SEC = 3;
 const RETRY_BACK = 2;
