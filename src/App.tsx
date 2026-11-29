@@ -15,7 +15,7 @@ import { DEFAULT_ZOOM, JAPAN_CENTER, MAX_ZOOM, MIN_ZOOM, latLonToSvg, svgToLatLo
 import { findPrefecture, loadAreaLevel } from './map/areaMap';
 import type { Point } from './map/projection';
 import { emitEEW, subscribeEEW } from './data/eewBus';
-import { connectRealtime, dedupeByOrigin, fetchRealHistory } from './data/realSource';
+import { connectRealtime, dedupeByOrigin, fetchRealHistory, isEarthquakeInfo } from './data/realSource';
 import type { ConnStatus, SourceKey } from './data/realSource';
 import { handleEEW } from './calc/eew';
 import { VP_KMPS, VS_KMPS, WAVE_END_KM, waveRadiusKm } from './calc/psWave';
@@ -46,11 +46,12 @@ import './App.css';
 type AppState = 1 | 2 | 3 | 4;
 const STATE_NAMES: Record<number, string> = { 1: '平常時', 2: 'EEW発報中', 3: '揺れ・津波継続中', 4: '詳細・履歴' };
 const EEW_PHASE_SEC = 60;
+// 震度速報を表示する秒数。経過後は元の表示 (P/S波の描画など) に戻す
+const SCALE_PROMPT_SHOW_MS = 5000;
 const RETURN_TO_A_SEC = 120;
 const f1 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : '-');
 const fmtKm = (n: number) => (Number.isFinite(n) ? `${Math.round(n)}km` : '-');
 const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '不明');
-const THEME_ATTR: Record<string, string> = { 気象庁: 'jma', 独自: 'own', NHK: 'nhk' };
 const pad = (n: number) => String(n).padStart(2, '0');
 function fmtJst(ms: number, withDate: boolean) {
     const d = new Date(ms + 9 * 3600 * 1000);
@@ -69,6 +70,13 @@ function App() {
     const [fitToken, setFitToken] = useState(0);
     const [shakeFitToken, setShakeFitToken] = useState(0);
     const [homeToken, setHomeToken] = useState(0);
+    const [flyTo, setFlyTo] = useState<{ lat: number; lon: number } | null>(null);
+    const selectHistory = (q: Quake) => {
+        setSelected(q);
+        setState(4);
+        if (Number.isFinite(q.latitudeDeg) && Number.isFinite(q.longitudeDeg))
+            setFlyTo({ lat: q.latitudeDeg, lon: q.longitudeDeg });
+    };
     const [liveQuake, setLiveQuake] = useState<Quake | null>(null);
     const [selected, setSelected] = useState<Quake | null>(null);
     const [tsunami, setTsunami] = useState<TsunamiInfo | null>(null);
@@ -166,6 +174,13 @@ function App() {
     }, [kyoshinOn, shakeDetection, levelMethod.triggered, plumBoxes.length, plumMax]);
     const [focusEventId, setFocusEventId] = useState<string | null>(null);
     const focusedQuake = focusEventId ? eewEvents.find((e) => e.eventId === focusEventId) ?? null : null;
+    const stateRef = useRef(state);
+    stateRef.current = state;
+    const selectedRef = useRef(selected);
+    selectedRef.current = selected;
+    const scalePromptTimerRef = useRef(0);
+    const localRef = useRef(localDetectedQuake);
+    localRef.current = localDetectedQuake;
     const baseQuake = state === 4 && selected ? selected : (focusedQuake ?? liveQuake ?? localDetectedQuake);
     const quake = baseQuake;
     const quakeAnnRef = useRef(new Map<string, {
@@ -221,7 +236,36 @@ function App() {
         setStationStatus('done');
         return connectRealtime({
             onEEW: emitEEW,
-            onQuake: (q) => { recordDataEvent('地震情報', Date.now()); setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount)); announceQuake(q); },
+            onQuake: (q) => {
+                recordDataEvent('地震情報', Date.now());
+                if (isEarthquakeInfo(q)) {
+                    setHistory((prev) => dedupeByOrigin([q, ...prev]).slice(0, settingsRef.current.historyKeepCount));
+                }
+                else {
+                    // 震度速報: 検知中・EEW発報中・揺れ継続中に同じ地震のものが来たら、P/S波の描画より優先して表示する
+                    const cur = liveRef.current ?? localRef.current;
+                    const curMs = cur ? Date.parse(cur.originTime) : NaN;
+                    const qMs = Date.parse(q.originTime);
+                    const sameQuake = Number.isFinite(curMs) && Number.isFinite(qMs) && Math.abs(qMs - curMs) <= 180000;
+                    const st = stateRef.current;
+                    if (sameQuake && (st === 1 || st === 2 || st === 3)) {
+                        // 震度速報を5秒間表示し、その後 元の状態 (P/S波の描画など) に戻す
+                        if (scalePromptTimerRef.current)
+                            window.clearTimeout(scalePromptTimerRef.current);
+                        setSelected(q);
+                        setState(4);
+                        scalePromptTimerRef.current = window.setTimeout(() => {
+                            scalePromptTimerRef.current = 0;
+                            // 利用者が別の地震を選んだ場合は戻さない
+                            if (stateRef.current === 4 && selectedRef.current?.id === q.id) {
+                                setSelected(null);
+                                setState(st);
+                            }
+                        }, SCALE_PROMPT_SHOW_MS);
+                    }
+                }
+                announceQuake(q);
+            },
             onTsunami: (t) => { if (t)
                 recordDataEvent('津波情報', Date.now()); setTsunami(t); },
             onStatus: (key, status, at) => setConn((prev) => ({ ...prev, [key]: { status, at: at ?? prev[key]?.at ?? null } })),
@@ -881,7 +925,7 @@ function App() {
             <div className="history-list">
               {history.map((q) => {
             const hc = q.maxIntensityLabel ? INTENSITY_COLORS[q.maxIntensityLabel] : undefined;
-            return (<button key={q.id} type="button" className={`history-row${state === 4 && (selected?.id ?? liveQuake?.id) === q.id ? ' selected' : ''}`} style={hc ? { background: `color-mix(in srgb, ${hc.bg} 60%, #fff)` } : undefined} onClick={() => { setSelected(q); setState(4); }}>
+            return (<button key={q.id} type="button" className={`history-row${state === 4 && (selected?.id ?? liveQuake?.id) === q.id ? ' selected' : ''}`} style={hc ? { background: `color-mix(in srgb, ${hc.bg} 60%, #fff)` } : undefined} onClick={() => selectHistory(q)}>
                     <span className="hrow-badge" style={hc ? { background: hc.bg, color: hc.fg } : undefined}>{q.maxIntensityLabel ?? '-'}</span>
                     <span className="hrow-info">
                       <span className="h-place">{q.epicenterName}</span>
@@ -895,7 +939,7 @@ function App() {
         </aside>
 
         <div className="map-area" id="map-area">
-          <MapView zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
+          <MapView flyTo={flyTo} zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={history[0] ?? null} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
           {kyoshinOn && <KyoshinLegend />}
           <div className="map-clock">{fmtJst(wall, true)}</div>
         </div>
@@ -915,10 +959,6 @@ function App() {
           {devOn.map((n) => <div key={n}>{n}: {devValue(n)}</div>)}
         </aside>)}
 
-      {!audioOn && !loading && (<div className="voice-dialog" role="dialog">
-          <p>警報音・効果音を使うには、音声をONにしてください</p>
-          <button type="button" onClick={() => { void enableAudio().then(() => setAudioOn(true)); }}>音声をONにする</button>
-        </div>)}
       <LoadingScreen done={!loading} items={[
             { label: '地震データ', status: quakeStatus },
             { label: '観測点データ', status: stationStatus },

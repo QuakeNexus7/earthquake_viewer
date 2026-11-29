@@ -47,8 +47,9 @@ ipcMain.handle('kmoni:fetch', async (event, url) => {
   const timer = setTimeout(() => ac.abort(), 5000);
   try {
     // 強震モニターの画像は端末にキャッシュとして残さない(複製・再配布をしない)
-    const res = await net.fetch(url, { signal: ac.signal, cache: 'no-store', redirect: 'error' });
-    if (!res.ok) return { ok: false, status: res.status, data: null };
+    const res = await net.fetch(url, { signal: ac.signal, cache: 'no-store', redirect: 'follow' });
+    // リダイレクト先も強震モニタの画像URLであることを確認する
+    if (!res.ok || !isKmoniUrl(res.url)) return { ok: false, status: res.status, data: null };
     const buf = await res.arrayBuffer();
     if (buf.byteLength > KMONI_MAX_BYTES) return { ok: false, status: 0, data: null };
     return { ok: true, status: res.status, data: new Uint8Array(buf) };

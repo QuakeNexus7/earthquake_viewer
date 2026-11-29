@@ -23,12 +23,6 @@
       "dist/**/*",
       "electron/**/*"
     ],
-    "extraResources": [
-      {
-        "from": "data",
-        "to": "data"
-      }
-    ],
     "win": {
       "target": [
         "nsis",

@@ -501,10 +501,12 @@ export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () 
   });
   return () => { closed = true; stops.forEach((s) => s()); };
 }
+// 震度速報 (ScalePrompt) は震源情報を含まない速報のため、地震履歴には載せない
+export const isEarthquakeInfo = (q: Quake): boolean => q.issueType !== 'ScalePrompt';
 export async function fetchRealHistory(limit: number): Promise<Quake[]> {
   try {
     const arr = await fetchJson(`${URL_P2P_HISTORY}?codes=551&limit=${Math.min(Math.max(limit, 1), 100)}`);
-    return dedupeByOrigin((Array.isArray(arr) ? arr : []).map(parseQuake551).filter((q): q is Quake => q !== null)).slice(0, limit);
+    return dedupeByOrigin((Array.isArray(arr) ? arr : []).map(parseQuake551).filter((q): q is Quake => q !== null).filter(isEarthquakeInfo)).slice(0, limit);
   }
   catch {
     recordApiError('P2P 地震履歴 取得失敗');
@@ -538,6 +540,9 @@ function isSameQuake(a: Quake, b: Quake): boolean {
       return false;
     return true;
   }
+  // 片方だけ震源が分かる場合 (震度速報=震源不明 と 地震情報=震源あり) は同じ地震とみなす
+  if (hasEpicenter(a) !== hasEpicenter(b))
+    return Math.abs(ta - tb) <= 30000;
   return a.epicenterName === b.epicenterName && Math.abs(ta - tb) <= 30000;
 }
 function hasEpicenter(q: Quake): boolean {

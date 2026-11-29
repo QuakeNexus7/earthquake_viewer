@@ -51,6 +51,8 @@
              border-right:1px solid var(--border); padding:16px 16px 0;
              display:flex; flex-direction:column; gap:12px; overflow:hidden; }
 .map-area { flex:1 1 62%; min-width:0; position:relative; background:var(--sea, var(--bg)); }
+/* 地図の配色 (暗い背景・白い県境) */
+.map-area { --sea:#0c1d31; --land:#2c3c39; --land-line:#e8eef5; }
 .map-view { position:absolute; inset:0; overflow:hidden; cursor:grab; touch-action:none; }
 .map-view:active { cursor:grabbing; }
 .map-view svg, .map-view canvas { display:block; }

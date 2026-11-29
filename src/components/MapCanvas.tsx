@@ -25,6 +25,7 @@ interface Props {
   areaIntensities?: Record<string, number>;
   forecastAreas?: Record<string, number>;
   tsunamiCoasts?: Record<string, number>;
+  epicenters?: { x: number; y: number; label?: string }[];
   onReady?: (ok: boolean) => void;
 }
 const TSUNAMI_COAST_COLORS: Record<number, string> = { 3: '#C800FF', 2: '#FF2800', 1: '#FFE600', 0: '#0090FF' };
@@ -59,13 +60,14 @@ function themeColors(cv: HTMLCanvasElement) {
   const get = (name: string, fallback: string) => st.getPropertyValue(name).trim() || fallback;
   return { land: get('--land', '#ffffff'), landLine: get('--land-line', '#b3c0cf'), bg: get('--bg', '#0b0f1e') };
 }
-export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, highlightPrefs = [], areaIntensities, forecastAreas, tsunamiCoasts, onReady }: Props) {
+export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, highlightPrefs = [], areaIntensities, forecastAreas, tsunamiCoasts, epicenters = [], onReady }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [ver, setVer] = useState(0);
   const want = levelFor(s);
   const lvl = dragging ? Math.max(0, want - 1) : want;
   const areaWant = areaLevelFor(s);
-  const areaLvl = dragging ? 0 : areaWant;
+  // ドラッグ中も詳細な地域データを使う (粗い地域データに切り替えると海岸線がギザギザになるため)
+  const areaLvl = areaWant;
   const prepared = useMemo(() => dots.map((d) => {
     const p = latLonToSvg(d.latitudeDeg, d.longitudeDeg);
     return { x: p.x, y: p.y, value: d.value, active: d.value >= 0.5, color: kyoshinColor(d.value) };
@@ -166,6 +168,69 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
           }
         }
       }
+      // 震源のX (震度の四角より下に描く)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const e of epicenters) {
+        const x = (e.x - vx) * s, y = (e.y - vy) * s;
+        if (x < -30 || y < -30 || x > width + 30 || y > height + 30)
+          continue;
+        const r = 10;
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r);
+        ctx.moveTo(x - r, y + r); ctx.lineTo(x + r, y - r);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 8;
+        ctx.stroke();
+        ctx.strokeStyle = '#FF7A00';
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+        if (e.label) {
+          ctx.font = 'bold 16px "BIZ UDPGothic", "Yu Gothic UI", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = '#000000';
+          ctx.strokeText(e.label, x + 12, y - 8);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillText(e.label, x + 12, y - 8);
+        }
+      }
+      // 観測した地域の震度の四角: 震源のXより上に描く。震源と重なる四角は80%透明にする
+      if (areas) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.font = 'bold 14px "BIZ UDPGothic", "Yu Gothic UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 1.6;
+        for (const f of areas) {
+          const b = f.b;
+          if (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)
+            continue;
+          const scale = areaIntensities?.[f.name];
+          if (scale === undefined)
+            continue;
+          const label = intensityLabel(scale / 10);
+          const c = INTENSITY_COLORS[label];
+          if (!c)
+            continue;
+          const x = ((b[0] + b[2]) / 2 - vx) * s;
+          const y = ((b[1] + b[3]) / 2 - vy) * s;
+          if (x < -16 || y < -16 || x > width + 16 || y > height + 16)
+            continue;
+          // 震源のXと重なる場合は不透明度80% (100 - 20)
+          const overlapsEpicenter = epicenters.some((e) => Math.abs((e.x - vx) * s - x) < 13 + 12 && Math.abs((e.y - vy) * s - y) < 13 + 12);
+          ctx.globalAlpha = overlapsEpicenter ? 0.8 : 1;
+          ctx.fillStyle = c.bg;
+          ctx.fillRect(x - 13, y - 13, 26, 26);
+          ctx.strokeStyle = '#ffffff';
+          ctx.strokeRect(x - 13, y - 13, 26, 26);
+          ctx.fillStyle = c.fg;
+          ctx.fillText(shortIntensityLabel(scale / 10), x, y + 0.5);
+        }
+        ctx.globalAlpha = 1;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.lineWidth = 1;
       ctx.strokeStyle = '#ffffff';
@@ -233,6 +298,6 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [width, height, vx, vy, vw, vh, s, lvl, areaLvl, ver, prepared, highlightPrefs, areaIntensities, forecastAreas, tsunamiCoasts, hasTsunamiCoasts]);
+  }, [width, height, vx, vy, vw, vh, s, lvl, areaLvl, ver, prepared, highlightPrefs, areaIntensities, forecastAreas, tsunamiCoasts, hasTsunamiCoasts, epicenters]);
   return <canvas ref={ref} className="map-canvas" style={{ width, height }}/>;
 }
