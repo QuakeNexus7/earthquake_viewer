@@ -22,3 +22,6 @@ button:disabled { cursor: default; }
 .map-view:active { cursor: grabbing; }
 .map-view svg, .map-view canvas { display: block; }
 .map-markers { position: absolute; inset: 0; pointer-events: none; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* 地図をドラッグしたときに、ページ全体の引っ張り更新やバウンスが起きないようにする */
+body { overscroll-behavior: none; }

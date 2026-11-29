@@ -117,6 +117,7 @@ export function parseQuake551(d: any): Quake | null {
     maxIntensityLabel: SCALE_LABEL[e.maxScale as number] ?? '-',
     intensityAreas: aggregateIntensityAreas(d),
     issueType: typeof d?.issue?.type === 'string' ? d.issue.type : undefined,
+    domesticTsunami: typeof e.domesticTsunami === 'string' ? e.domesticTsunami : undefined,
   });
 }
 export function parseP2PEEW(d: any): EEWMessage | null {

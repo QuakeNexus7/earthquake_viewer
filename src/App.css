@@ -445,3 +445,76 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 .alert-card.pager-host { padding-bottom:22px; }
 .map-clock { left:12px; right:auto; transform:none; top:64px; }
 .map-clock { top:40px; }
+
+/* ===== スマホ対応 (ここから。上の古い指定を上書きするため、ファイルの最後に置く) ===== */
+/* 操作ボタンは地図の中に置く。画面の向きや幅が変わっても、地図の左下に付いてくる */
+.map-area > .map-controls { left:16px; }
+@supports (height: 100dvh) {
+  .main { height:calc(100dvh - var(--header-h) - var(--banner-h) - var(--timeline-h)); }
+}
+/* ノッチのある端末の横向きで、左右が欠けないようにする */
+.app { padding-left:env(safe-area-inset-left, 0px); padding-right:env(safe-area-inset-right, 0px); }
+.map-controls button, .history-row, .switch, .seg button, .update-actions button { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+
+@media (max-width: 768px) {
+  .map-area > .map-controls { left:8px; bottom:8px; gap:6px; }
+  .zoom-label { display:none; }
+  .map-clock { top:8px; left:8px; padding:2px 8px; font-size:16px; line-height:22px; }
+  .map-legend { left:64px; bottom:8px; max-width:calc(100% - 150px); padding:6px 8px; gap:4px; }
+  .map-legend-title { font-size:12px; }
+  .map-legend-item { font-size:13px; line-height:18px; padding:2px 7px; }
+  .map-legend--tsunami { top:40px; bottom:auto; left:8px; max-width:calc(100% - 16px); }
+  .map-legend--tsunami .map-legend-title { font-size:13px; }
+  .map-legend--tsunami .map-legend-item { font-size:14px; padding:2px 9px; }
+  .kmoni-legend { right:8px; bottom:8px; padding:6px 8px; transform:scale(.9); transform-origin:right bottom; }
+  .kmoni-legend-title { font-size:11px; margin-bottom:4px; }
+  .kmoni-legend-body { height:140px !important; }
+  .kmoni-legend-note { display:none; }
+  .kmoni-legend-tick span { font-size:11px; }
+  .app.dev-open .kmoni-legend { bottom:8px; }
+  /* 下のパネルは全体をひとつのスクロールにする (履歴だけ別にスクロールさせない) */
+  .left-menu { padding-bottom:calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .left-menu .history-list { max-height:none; overflow:visible; }
+  .hrow-info .h-time { font-size:12px; }
+  .hrow-meta { font-size:14px; line-height:18px; }
+  .alert-card-title { font-size:20px; line-height:28px; }
+  .alert-card-facts dt { flex-basis:84px; }
+  .alert-card-facts dd { font-size:16px; line-height:22px; }
+  .shake-group-head { font-size:20px; line-height:30px; }
+  .shake-place { font-size:16px; line-height:24px; }
+  .tsunami-panel-title { font-size:18px !important; line-height:26px !important; }
+  .tsu-board-table { font-size:13px; line-height:20px; }
+  .tsu-board-table th, .tsu-board-table td { padding:5px 6px; }
+  /* 設定は画面いっぱいに開く。入力欄は16px以上にしないと iPhone が拡大してしまう */
+  .settings-panel { top:0; width:100%; height:100dvh; border:0; border-radius:0; padding-bottom:env(safe-area-inset-bottom, 0px); }
+  .settings-panel .close { width:44px; height:44px; font-size:20px; }
+  .set-section h3 { padding-right:56px; }
+  .set-row input[type='number'], .set-row select { height:40px; font-size:16px; }
+  .slider input[type='range'] { height:32px; }
+  .slider-val { min-width:64px; }
+  .dev-panel { width:100%; height:40dvh; }
+  .voice-dialog { width:min(320px, 92vw); }
+  .update-box { width:min(300px, 90vw); }
+}
+
+/* スマホを横向きにしたときは、左に情報・右に地図の2列にする */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app { --menu-w:42vw; }
+  .main { flex-direction:row; }
+  .left-menu { order:0; flex:0 0 var(--menu-w); width:auto; border-top:0; border-right:1px solid var(--border); }
+  .map-area { order:1; flex:1 1 auto; min-height:0; }
+  .left-title { font-size:24px; line-height:32px; padding:4px 0; }
+  .hrow-badge { width:44px; height:44px; font-size:24px; }
+  .hrow-info .h-place { font-size:18px; line-height:24px; }
+  .hrow-info .h-time { font-size:12px; }
+  .hrow-meta { font-size:13px; line-height:17px; }
+  .alert-card-title { font-size:20px; line-height:26px; }
+  .alert-card-facts dd { font-size:16px; line-height:22px; }
+  .map-area > .map-controls { left:8px; bottom:8px; gap:6px; }
+  .zoom-label { display:none; }
+  .map-clock { top:8px; left:8px; font-size:16px; line-height:22px; padding:2px 8px; }
+  .map-legend--tsunami { top:40px; bottom:auto; left:8px; }
+  .kmoni-legend { right:8px; bottom:8px; padding:6px 8px; transform:scale(.8); transform-origin:right bottom; }
+  .kmoni-legend-note { display:none; }
+  .settings-panel { top:0; height:100dvh; width:min(480px, 70vw); }
+}

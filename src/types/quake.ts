@@ -28,6 +28,7 @@ export interface Quake {
   forecastAreas?: Record<string, number>;
   maxIntensityLabel?: string;
   issueType?: string;
+  domesticTsunami?: string;
   maxIntensityValue?: number;
   isForecast?: boolean;
   reportNumber?: number;

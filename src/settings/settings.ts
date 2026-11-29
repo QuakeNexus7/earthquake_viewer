@@ -1,7 +1,9 @@
+import { DAMAGE_INTENSITY_OPTIONS, DEFAULT_DAMAGE_INTENSITY } from '../calc/quakeInfo';
 export const STORAGE_KEY = 'quake-app-settings-v1';
 export const DEFAULTS = {
   historyKeepCount: 40,
   kyoshinUpdateSec: 1, waveDrawUpdateSec: 0.5,
+  damageIntensity: DEFAULT_DAMAGE_INTENSITY,
   autoZoomMode: '自動', autoZoomPaddingPx: 40, autoZoomMinSpanKm: 200, zoomAnim: '滑らか',
   eewForecastSound: false, eewWarningSound: true,
   soundEffects: true,
@@ -113,6 +115,7 @@ export const SECTIONS: {
       { key: 'historyKeepCount', label: '地震履歴データの保持', kind: 'select', options: [10, 25, 40, 80, 100], unit: '件' },
       { key: 'kyoshinUpdateSec', label: '強震モニターの更新頻度', kind: 'select', options: [1, 2, 3, 4, 5, 10], unit: 's', custom: { min: 1, max: 60, step: 1 } },
       { key: 'waveDrawUpdateSec', label: '地震波の描画更新頻度', kind: 'select', options: [0.1, 0.5, 1, 2, 3, 4, 5, 10, 0], unit: 's', zeroLabel: '無制限', custom: SEC },
+      { key: 'damageIntensity', label: '被害が出ると判断する震度（これ以上はP波・S波の描画を続け、未満は震度・地震情報に切り替える）', kind: 'select', options: DAMAGE_INTENSITY_OPTIONS },
       { key: 'autoZoomMode', label: '自動ズームのモード', kind: 'select', options: ['自動', '手動'] },
       { key: 'autoZoomPaddingPx', label: '自動ズーム時の余白', kind: 'range', num: { min: 0, max: 120, step: 10 }, unit: 'px' },
       { key: 'autoZoomMinSpanKm', label: '自動ズームの最小表示範囲', kind: 'range', num: { min: 50, max: 500, step: 50 }, unit: 'km' },

@@ -618,21 +618,99 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     if (!w.raf)
       w.raf = requestAnimationFrame(applyWheel);
   };
+  // 指2本のピンチ操作 (スマホ): ピンチ開始時の地図の状態を基準に、2本の指の中点が動かないよう拡大縮小する
+  const pointers = useRef(new Map<number, {
+    x: number;
+    y: number;
+  }>());
+  const pinchRef = useRef<{
+    dist: number;
+    zoom: number;
+    wx: number;
+    wy: number;
+    s0: number;
+    raf: number;
+    target: {
+      z: number;
+      c: Point;
+    } | null;
+  } | null>(null);
+  useEffect(() => () => {
+    if (pinchRef.current?.raf)
+      cancelAnimationFrame(pinchRef.current.raf);
+  }, []);
+  const holdManual = () => {
+    manualHoldRef.current = performance.now() + FIT_MANUAL_HOLD_MS;
+    setTrackUi((u) => ({ ...u, holdUntil: manualHoldRef.current }));
+  };
   const onDown = (e: React.PointerEvent) => {
     cancelAnim();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { sx: e.clientX, sy: e.clientY, c: center };
-    setDragging(true);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 1) {
+      drag.current = { sx: e.clientX, sy: e.clientY, c: center };
+      setDragging(true);
+    }
+    else if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      const r = e.currentTarget.getBoundingClientRect();
+      const v = view.current;
+      const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+      drag.current = null;
+      pinchRef.current = { dist: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1), zoom: v.zoom, wx: v.vx + mx / v.s, wy: v.vy + my / v.s, s0: v.s0, raf: 0, target: null };
+      setDragging(true);
+    }
+  };
+  const applyPinch = () => {
+    const pc = pinchRef.current;
+    if (!pc)
+      return;
+    pc.raf = 0;
+    const t = pc.target;
+    if (t)
+      onFit(t.z, t.c);
   };
   const onMove = (e: React.PointerEvent) => {
+    if (pointers.current.has(e.pointerId))
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pc = pinchRef.current;
+    if (pc && pointers.current.size >= 2) {
+      const [a, b] = [...pointers.current.values()];
+      const r = e.currentTarget.getBoundingClientRect();
+      const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+      const z2 = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pc.zoom + Math.log2(Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) / pc.dist)));
+      const s2 = pc.s0 * Math.pow(2, z2 - 7);
+      const v = view.current;
+      holdManual();
+      pc.target = { z: z2, c: clampCenterToJapan({ x: pc.wx - (mx - v.size.w / 2) / s2, y: pc.wy - (my - v.size.h / 2) / s2 }, v.size.w / s2, v.size.h / s2) };
+      if (!pc.raf)
+        pc.raf = requestAnimationFrame(applyPinch);
+      return;
+    }
     const d = drag.current;
     if (!d)
       return;
-    manualHoldRef.current = performance.now() + FIT_MANUAL_HOLD_MS;
-    setTrackUi((u) => ({ ...u, holdUntil: manualHoldRef.current }));
+    holdManual();
     onCenterChange(clampCenterToJapan({ x: d.c.x - (e.clientX - d.sx) / s, y: d.c.y - (e.clientY - d.sy) / s }, vw, vh));
   };
-  const onUp = () => { drag.current = null; setDragging(false); };
+  const onUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size >= 2)
+      return;
+    if (pinchRef.current) {
+      if (pinchRef.current.raf)
+        cancelAnimationFrame(pinchRef.current.raf);
+      pinchRef.current = null;
+    }
+    const rest = [...pointers.current.values()][0];
+    if (rest) {
+      // ピンチの片方の指を離したら、残った指でそのままドラッグを続ける
+      drag.current = { sx: rest.x, sy: rest.y, c: view.current.center };
+      return;
+    }
+    drag.current = null;
+    setDragging(false);
+  };
   const [, setTick] = useState(0);
   const holdLeftSec = Math.max(0, Math.ceil((trackUi.holdUntil - performance.now()) / 1000));
   useEffect(() => {
