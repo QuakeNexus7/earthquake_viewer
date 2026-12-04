@@ -4,6 +4,7 @@ type Value = number | string | boolean;
 interface Props {
   settings: Settings;
   onChange: (key: SettingKey, value: Value) => void;
+  onPreviewSound: (sound: 'eew' | 'tsunami') => void;
   dev: Record<string, boolean>;
   onDev: (name: string, on: boolean) => void;
   onClose: () => void;
@@ -85,11 +86,13 @@ function Row({ item, settings, onChange }: {
     </div>)}
   </div>);
 }
-export function SettingsPanel({ settings, onChange, dev, onDev, onClose }: Props) {
+export function SettingsPanel({ settings, onChange, onPreviewSound, dev, onDev, onClose }: Props) {
   return (<aside className="settings-panel">
    <button type="button" className="close" aria-label="閉じる" onClick={onClose}>×</button>
    {SECTIONS.map((sec) => (<section key={sec.title} className="set-section">
      <h3>{sec.title}</h3>
+     {sec.title === '基本設定' && <div className="set-row"><span className="set-label">警報音を試聴して有効化</span><span><button type="button" onClick={() => onPreviewSound('eew')}>EEW音</button> <button type="button" onClick={() => onPreviewSound('tsunami')}>津波音</button></span></div>}
+     {sec.title === '基本設定' && <p className="set-note">警報音：<a href="https://soundeffect-lab.info/sound/button/" target="_blank" rel="noreferrer">効果音ラボ（警告音1・2）</a>。通知音：<a href="https://otologic.jp/free/se/news-alert01.html" target="_blank" rel="noreferrer">OtoLogic（CC BY 4.0）</a>。</p>}
      {sec.items.map((it) => <Row key={it.key} item={it} settings={settings} onChange={onChange}/>)}
     </section>))}
    <section className="set-section">

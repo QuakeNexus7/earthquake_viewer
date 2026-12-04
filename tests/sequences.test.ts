@@ -47,7 +47,7 @@ describe('複数地震の同時発生', () => {
   });
 });
 describe('津波 発表・引き上げ・引き下げ・解除', () => {
-  const snap = (areas: unknown[], status = 'active') => ({ status, areas });
+  const snap = (areas: unknown[], status = 'active') => ({ status, areas, trusted: true, validUntil: new Date(Date.now() + 60_000).toISOString() });
   it('注意報→大津波警報への引き上げでラベルと高さが変わる', () => {
     const u1 = parseWolfxTsunami(snap([{ name: '沿岸A', level: 'advisory', maxWave: { height: 1 } }]));
     expect(u1.kind).toBe('set');

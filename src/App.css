@@ -240,6 +240,8 @@
 .map-clock { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:600; pointer-events:none;
              padding:4px 12px; border-radius:3px; background:rgba(40,44,52,.92); color:#fff;
              font-family:Consolas,'BIZ UDPGothic',monospace; font-size:22px; line-height:28px; }
+/* 津波凡例と重ならないよう、表示中は時刻を地図右上に置く */
+.map-clock--tsunami { left:auto; right:12px; transform:none; }
 .left-menu .card.history { margin:0 -16px; border:0; border-radius:0; }
 .left-menu .history-title { margin:0 16px !important; }
 .left-menu .history-list { padding:0; }
@@ -518,3 +520,73 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
   .kmoni-legend-note { display:none; }
   .settings-panel { top:0; height:100dvh; width:min(480px, 70vw); }
 }
+
+/* ===== 津波情報パネル (白基調・tq-*) ===== */
+.tq-panel { --tq-line:#e1e5ec; --tq-text:#1a1f2b; --tq-sub:#5b6474; --tq-blue:#0090FF; display:flex; flex-direction:column; gap:12px; color:var(--tq-text); font-size:14px; line-height:20px; min-height:0; }
+.tq-head { padding:0 0 10px 12px; border-left:4px solid var(--tq-blue); border-bottom:1px solid var(--tq-line); display:flex; flex-direction:column; gap:4px; }
+.tq-head-row { display:flex; align-items:center; gap:8px; }
+.tq-type { font-size:12px; font-weight:700; padding:2px 8px; border-radius:3px; }
+.tq-arrival { font-size:12px; font-weight:700; padding:2px 8px; border:1px solid var(--tq-line); border-radius:3px; color:var(--tq-sub); }
+.tq-arrival-observing { color:#c62828; border-color:#c62828; }
+.tq-arrival-arrived { color:var(--tq-blue); border-color:var(--tq-blue); }
+.tq-arrival-expect { color:#8a5a00; border-color:#d9a441; }
+.tq-title { margin:0; font-size:18px; line-height:26px; font-weight:800; }
+.tq-issued { margin:0; font-size:12px; color:var(--tq-sub); font-variant-numeric:tabular-nums; }
+.tq-summary { display:flex; flex-direction:column; gap:6px; }
+.tq-statement { margin:0; font-size:14px; font-weight:700; }
+.tq-fold { border-top:1px solid var(--tq-line); padding-top:6px; font-size:13px; }
+.tq-fold summary { cursor:pointer; color:var(--tq-sub); font-weight:700; }
+.tq-fold p { margin:6px 0 0; color:var(--tq-text); }
+.tq-long { white-space:pre-line; }
+.tq-metrics { display:grid; grid-template-columns:1fr 1.4fr 1fr; margin:0; border:1px solid var(--tq-line); border-radius:4px; overflow:hidden; }
+.tq-metric { padding:8px 10px; border-right:1px solid var(--tq-line); min-width:0; }
+.tq-metric:last-child { border-right:0; }
+.tq-metric dt { font-size:11px; color:var(--tq-sub); }
+.tq-metric dd { margin:2px 0 0; font-size:14px; font-weight:700; overflow-wrap:anywhere; }
+.tq-metric dd small { font-size:11px; font-weight:400; margin-left:2px; color:var(--tq-sub); }
+.tq-metric-main dd { font-size:18px; font-weight:800; color:var(--tq-blue); font-variant-numeric:tabular-nums; }
+.tq-regions { max-height:340px; overflow:auto; border:1px solid var(--tq-line); border-radius:4px; overscroll-behavior:contain; scrollbar-width:thin; }
+.tq-region { border-bottom:1px solid var(--tq-line); }
+.tq-region:last-child { border-bottom:0; }
+.tq-region > summary { display:flex; justify-content:space-between; align-items:center; padding:7px 10px; background:#f5f7fa; font-weight:700; cursor:pointer; position:sticky; top:0; z-index:1; border-bottom:1px solid var(--tq-line); }
+.tq-count { font-size:12px; color:var(--tq-sub); font-weight:400; font-variant-numeric:tabular-nums; }
+.tq-list { list-style:none; margin:0; padding:0; }
+.tq-row { display:grid; grid-template-columns:1fr auto 64px; gap:8px; align-items:center; padding:6px 10px; border-top:1px solid #eef1f5; }
+.tq-pref { font-weight:700; overflow-wrap:anywhere; }
+.tq-time { font-size:13px; color:var(--tq-sub); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.tq-height { justify-self:end; min-width:56px; text-align:center; font-size:13px; font-weight:800; padding:2px 6px; border-radius:3px; background:#eef1f5; color:var(--tq-text); }
+.tq-height[data-rank="3"] { background:#C800FF; color:#fff; }
+.tq-height[data-rank="2"] { background:#FF2800; color:#fff; }
+.tq-height[data-rank="1"] { background:#FFE600; color:#000; }
+.tq-height[data-rank="0"] { background:#0090FF; color:#fff; }
+.tq-observed { border-top:1px solid var(--tq-line); padding-top:8px; position:relative; padding-bottom:20px; }
+.tq-sub { margin:0 0 6px; font-size:13px; font-weight:800; }
+.tq-empty { margin:0; font-size:13px; color:var(--tq-sub); }
+.tq-obs-list { list-style:none; margin:0; padding:0; }
+.tq-obs-row { padding:6px 0; border-top:1px solid #eef1f5; }
+.tq-obs-name { font-weight:700; font-size:13px; }
+.tq-area { color:var(--tq-sub); font-weight:400; margin-left:2px; }
+.tq-rising { margin-left:6px; font-size:11px; color:#c62828; border:1px solid #c62828; padding:0 4px; border-radius:3px; }
+.tq-obs-vals { display:flex; flex-direction:column; font-size:12px; color:var(--tq-sub); font-variant-numeric:tabular-nums; }
+.tq-obs-max { margin:6px 0 0; font-size:13px; }
+.tq-observed .pager { position:absolute; right:0; bottom:0; font-size:12px; color:var(--tq-sub); }
+.tq-glossary { font-size:12px; color:var(--tq-sub); }
+.tq-glossary summary { cursor:pointer; padding:4px 0; }
+.tq-glossary dt { font-weight:700; margin-top:6px; color:var(--tq-text); }
+.tq-glossary dd { margin:2px 0 0; line-height:18px; }
+@media (max-width: 600px) {
+  .tq-metric dd { font-size:13px; }
+  .tq-metric-main dd { font-size:16px; }
+  .tq-row { grid-template-columns:1fr auto 56px; }
+}
+
+/* ===== 左側のタブ (アイコンの列) ===== */
+.side-rail { flex:0 0 52px; display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 0; background:#fff; border-right:1px solid var(--border); }
+.rail-spacer { flex:1; }
+.rail-btn { position:relative; width:40px; height:40px; border:0; border-radius:6px; background:transparent; color:#4a5263; display:grid; place-items:center; cursor:pointer; }
+.rail-btn:hover { background:#f1f3f7; }
+.rail-btn.active { background:#e6eefb; color:#0a5cc4; }
+.rail-btn svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.rail-dot { position:absolute; top:5px; right:5px; width:10px; height:10px; border-radius:50%; background:#e53935; border:2px solid #fff; }
+.rail-dot.ok { background:#2e7d32; }
+.tab-empty { margin:12px 4px; font-size:14px; color:#5b6474; }

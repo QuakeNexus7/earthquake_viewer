@@ -282,7 +282,9 @@ export function parseTsunamiObservations(d: any): TsunamiObservation[] {
     const r = rep as any;
     if (!r || typeof r !== 'object' || r.status === 'cancelled' || r.cancelled)
       continue;
-    for (const group of [r.observed, r.estimated]) {
+    // Estimated values are forecasts, not measured tsunami heights. Keep this
+    // panel strictly limited to observations supplied by the source.
+    for (const group of [r.observed]) {
       if (!Array.isArray(group))
         continue;
       for (const entry of group) {
@@ -302,6 +304,14 @@ export function parseTsunamiObservations(d: any): TsunamiObservation[] {
 export function parseWolfxTsunami(d: any): TsunamiUpdate {
   const st = d?.status;
   if (st === 'cleared' || st === 'none_reported')
+    return { kind: 'clear' };
+  // Wolfx only considers the current JMA snapshot trustworthy while its
+  // explicit trust flag and trust deadline are both valid. Never turn an
+  // expired/unknown snapshot into an active warning or silently keep it alive.
+  const validUntil = typeof d?.validUntil === 'string' ? Date.parse(d.validUntil) : NaN;
+  if (d?.trusted !== true || !Number.isFinite(validUntil) || validUntil <= Date.now())
+    return { kind: 'keep' };
+  if (st === 'expired' || st === 'unknown' || st === 'uninitialized')
     return { kind: 'clear' };
   if (st !== 'active' && st !== 'forecast_only')
     return { kind: 'keep' };
@@ -464,9 +474,7 @@ export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () 
     openSocket(URL_WOLFX_TSUNAMI, 'tsunami', h, getRetrySec, (d) => {
       const u = parseWolfxTsunami(d);
       if (u.kind === 'set') {
-        const t = u.info.issuedAtMs;
-        if (t === undefined || ((Date.now() - t) / 1000 <= 6 * 3600 && (Date.now() - t) / 1000 >= -120))
-          h.onTsunami(u.info);
+        h.onTsunami(u.info);
       }
       else if (u.kind === 'clear')
         h.onTsunami(null);

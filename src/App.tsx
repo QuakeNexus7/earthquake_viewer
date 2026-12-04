@@ -10,8 +10,8 @@ import { UpdateWatcher } from './components/UpdateWatcher';
 import { StartupNotice } from './components/StartupNotice';
 import type { LoadStatus } from './components/LoadingScreen';
 import { Icon } from './components/Icon';
-import fitIcon from '../assets/images/ui/fullscreen_exit.svg';
-import settingsIcon from '../assets/images/ui/settings.svg';
+import fitIcon from './assets/images/ui/fullscreen_exit.svg';
+import settingsIcon from './assets/images/ui/settings.svg';
 import { DEFAULT_ZOOM, JAPAN_CENTER, MAX_ZOOM, MIN_ZOOM, latLonToSvg, svgToLatLon } from './map/projection';
 import { findPrefecture, loadAreaLevel } from './map/areaMap';
 import type { Point } from './map/projection';
@@ -75,10 +75,11 @@ function fmtJst(ms: number, withDate: boolean) {
 function App() {
     const [state, setState] = useState<AppState>(1);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [leftTab, setLeftTab] = useState<'info' | 'shake' | 'tsunami'>('info');
     const [settings, setSettings] = useState<Settings>(() => loadSettings());
     const [dev, setDev] = useState<Record<string, boolean>>({});
     const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null);
-    const [audioOn] = useState(false);
+    const [audioOn, setAudioOn] = useState(false);
     const [zoom, setZoom] = useState(DEFAULT_ZOOM);
     const [center, setCenter] = useState<Point>(JAPAN_CENTER);
     const [fitToken, setFitToken] = useState(0);
@@ -299,6 +300,10 @@ function App() {
         saveSettings(next);
         setSettings(next);
     };
+    const previewSound = (sound: 'eew' | 'tsunami') => {
+        setAudioOn(true);
+        void playSound(sound === 'eew' ? 'eew-warn' : 'tsunami-major');
+    };
     const [noticeOpen, setNoticeOpen] = useState(false);
     useEffect(() => {
         setState(1);
@@ -506,6 +511,10 @@ function App() {
             : eewAt === null ? null : (now - eewAt) / 1000;
     const tsu: TsunamiInfo | null = tsunami;
     const hasTsunami = tsu !== null && tsu.label !== '津波の心配なし';
+    useEffect(() => {
+        if (hasTsunami)
+            setLeftTab('tsunami');
+    }, [hasTsunami]);
     useEffect(() => {
         if (state === 2 && elapsed !== null && elapsed >= EEW_PHASE_SEC)
             setState(3);
@@ -927,10 +936,29 @@ function App() {
 
 
       <div className="main">
+        <nav className="side-rail" aria-label="表示切替">
+          <button type="button" className={`rail-btn${leftTab === 'info' ? ' active' : ''}`} title="地震情報" aria-label="地震情報" aria-pressed={leftTab === 'info'} onClick={() => setLeftTab('info')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
+            {(state === 2 || state === 3) && <span className="rail-dot"/>}
+          </button>
+          <button type="button" className={`rail-btn${leftTab === 'shake' ? ' active' : ''}`} title="強震モニター" aria-label="強震モニター" aria-pressed={leftTab === 'shake'} onClick={() => setLeftTab('shake')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l2-6 3 12 3-9 2 3h6"/></svg>
+            {shakeDetection.detected && <span className="rail-dot"/>}
+          </button>
+          <button type="button" className={`rail-btn${leftTab === 'tsunami' ? ' active' : ''}`} title="津波情報" aria-label="津波情報" aria-pressed={leftTab === 'tsunami'} onClick={() => setLeftTab('tsunami')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 20h20L12 3z"/><path d="M12 10v5M12 17.5v.5"/></svg>
+            {hasTsunami && <span className="rail-dot ok"/>}
+          </button>
+          <div className="rail-spacer"/>
+          <button type="button" className="rail-btn" title="設定" aria-label="設定" onClick={() => setSettingsOpen(true)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          </button>
+        </nav>
         <aside className="left-menu">
-          <div className="left-title">地震情報</div>
-          {tsunamiShown && tsu && <TsunamiPanel info={tsu} nowMs={wall}/>}
-          {banner.text !== '地震情報なし' && !(tsunamiShown && tsu && banner.text === tsu.label) && (<section className="card alert-card pager-host" aria-label="速報">
+          <div className="left-title">{({ info: '地震情報', shake: '強震モニター', tsunami: '津波情報' } as const)[leftTab]}</div>
+          {leftTab === 'tsunami' && tsunamiShown && tsu && <TsunamiPanel info={tsu} nowMs={wall}/>}
+          {leftTab === 'tsunami' && !tsunamiShown && <p className="tab-empty">津波の情報はありません</p>}
+          {leftTab === 'info' && state !== 4 && banner.text !== '地震情報なし' && !(tsunamiShown && tsu && banner.text === tsu.label) && (<section className="card alert-card pager-host" aria-label="速報">
               <div className="alert-card-inner" style={(banner.cardBg ?? banner.bg) ? { background: banner.cardBg ?? banner.bg, color: banner.cardFg ?? banner.fg } : undefined}>
                 <div className="alert-card-title">{banner.text}</div>
                 {banner.facts.length > 0 && (<dl className="alert-card-facts">
@@ -939,7 +967,8 @@ function App() {
               </div>
               {banner.pager && <Pager index={banner.pager.index} count={banner.pager.count}/>}
             </section>)}
-          {kyoshinOn && liveStations.length > 0 && (() => {
+          {leftTab === 'shake' && !shakeDetection.detected && <p className="tab-empty">揺れは検知されていません</p>}
+          {leftTab === 'shake' && kyoshinOn && liveStations.length > 0 && (() => {
             const LIMIT = 12;
             const all = [...liveStations].sort((a, b) => b.peakValue - a.peakValue);
             const groups: {
@@ -982,7 +1011,7 @@ function App() {
                 <div className="shake-card-note">強震モニターによる参考表示です</div>
               </section>);
         })()}
-          {(state === 2 || state === 3) && eewEvents.length >= 2 && (() => {
+          {leftTab === 'info' && (state === 2 || state === 3) && eewEvents.length >= 2 && (() => {
             const n = eewSorted.length;
             const idx = eewPage % n;
             const e = eewSorted[idx];
@@ -1001,7 +1030,7 @@ function App() {
               </section>);
         })()}
 
-          <section className="card history">
+          {leftTab === 'info' && <section className="card history">
             <h2 className="history-title">地震履歴</h2>
             <div className="history-list">
               {history.map((q) => {
@@ -1016,13 +1045,13 @@ function App() {
                   </button>);
         })}
             </div>
-          </section>
+          </section>}
         </aside>
 
         <div className="map-area" id="map-area">
           <MapView flyTo={flyTo} zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={state === 4 && selected ? (hasEpicenter(selected) ? selected : null) : (history[0] ?? null)} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
           {kyoshinOn && <KyoshinLegend />}
-          <div className="map-clock">{fmtJst(wall, true)}</div>
+          <div className={`map-clock${hasTsunami ? ' map-clock--tsunami' : ''}`}>{fmtJst(wall, true)}</div>
           <div className="map-controls">
             <button type="button" className="fit" aria-label="全国表示" onClick={resetView}><Icon src={fitIcon} size={24}/></button>
             <button type="button" aria-label="拡大" onClick={zoomIn}>＋</button>
@@ -1034,7 +1063,7 @@ function App() {
 
       </div>
 
-      {settingsOpen && (<SettingsPanel settings={settings} onChange={changeSetting} dev={dev} onDev={(name, on) => setDev((d) => ({ ...d, [name]: on }))} onClose={() => setSettingsOpen(false)}/>)}
+      {settingsOpen && (<SettingsPanel settings={settings} onChange={changeSetting} onPreviewSound={previewSound} dev={dev} onDev={(name, on) => setDev((d) => ({ ...d, [name]: on }))} onClose={() => setSettingsOpen(false)}/>)}
 
       {devOn.length > 0 && (<aside className="dev-panel">
           {devOn.map((n) => <div key={n}>{n}: {devValue(n)}</div>)}

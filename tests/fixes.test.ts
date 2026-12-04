@@ -124,6 +124,8 @@ describe('MUNI_AREAS 同名市町村', () => {
 describe('津波観測情報のパース (Wolfx observations)', () => {
   const payload = {
     status: 'active',
+    trusted: true,
+    validUntil: new Date(Date.now() + 60_000).toISOString(),
     report: { issuedAt: '2026-11-28T01:00:00.000Z' },
     areas: [{ name: 'テスト沿岸', level: 'warning', maxWave: { height: 3 }, firstWave: { time: '2026-11-28T01:10:00.000Z' } }],
     comments: { warning: '公式の説明文' },
@@ -156,7 +158,7 @@ describe('津波観測情報のパース (Wolfx observations)', () => {
     }
   });
   it('観測が無い電文では observations は undefined', () => {
-    const u = parseWolfxTsunami({ status: 'active', areas: [{ name: 'x', level: 'advisory', maxWave: { height: 0.5 } }] });
+    const u = parseWolfxTsunami({ status: 'active', trusted: true, validUntil: new Date(Date.now() + 3600000).toISOString(), areas: [{ name: 'x', level: 'advisory', maxWave: { height: 0.5 } }] });
     expect(u.kind).toBe('set');
     if (u.kind === 'set')
       expect(u.info.observations).toBeUndefined();
@@ -207,13 +209,43 @@ describe('BUG-006: 同名観測点の統合', () => {
     expect(obs[0].maxHeightM).toBe(1.1);
   });
 });
+describe('津波観測値と推定値の区別', () => {
+  it('estimated に含まれる値を実測の観測状況として表示しない', () => {
+    const obs = parseTsunamiObservations({
+      observations: [{ estimated: [
+        { name: '予報区域', stations: [{ name: '予報港', maxWave: { height: 4 } }] },
+      ] }],
+    });
+    expect(obs).toEqual([]);
+  });
+  it('observed は観測状況として保持する', () => {
+    const obs = parseTsunamiObservations({
+      observations: [{ observed: [
+        { name: '観測区域', stations: [{ name: '観測港', maxWave: { height: 0.4 } }] },
+      ] }],
+    });
+    expect(obs).toHaveLength(1);
+    expect(obs[0].maxHeightM).toBe(0.4);
+  });
+});
 describe('津波: 全区域解除', () => {
   it('全区域が cleared なら status が active でも解除として扱う', () => {
-    const u = parseWolfxTsunami({ status: 'active', areas: [{ name: 'a', level: 'cleared' }, { name: 'b', level: 'none' }] });
+    const u = parseWolfxTsunami({ status: 'active', trusted: true, validUntil: new Date(Date.now() + 60_000).toISOString(), areas: [{ name: 'a', level: 'cleared' }, { name: 'b', level: 'none' }] });
     expect(u.kind).toBe('clear');
   });
   it('区域情報が無い場合は keep (不明を安全と扱わない)', () => {
     const u = parseWolfxTsunami({ status: 'active', areas: [] });
     expect(u.kind).toBe('keep');
+  });
+  it('trusted または有効な validUntil が無い現行状態は表示しない', () => {
+    const deadline = new Date(Date.now() + 3600000).toISOString();
+    expect(parseWolfxTsunami({ status: 'active', validUntil: deadline, areas: [{ name: 'a', level: 'warning' }] }).kind).toBe('keep');
+    expect(parseWolfxTsunami({ status: 'active', trusted: true, areas: [{ name: 'a', level: 'warning' }] }).kind).toBe('keep');
+    expect(parseWolfxTsunami({ status: 'active', trusted: true, validUntil: new Date(Date.now() - 1).toISOString(), areas: [{ name: 'a', level: 'warning' }] }).kind).toBe('keep');
+  });
+  it('trusted 期限内なら active を表示し、期限切れ状態は現在の警報を消す', () => {
+    const active = parseWolfxTsunami({ status: 'active', trusted: true, validUntil: new Date(Date.now() + 3600000).toISOString(), areas: [{ name: 'a', level: 'warning' }] });
+    expect(active.kind).toBe('set');
+    expect(parseWolfxTsunami({ status: 'expired', trusted: true, validUntil: new Date(Date.now() + 3600000).toISOString(), areas: [] }).kind).toBe('clear');
   });
 });
