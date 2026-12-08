@@ -129,7 +129,7 @@
 .map-controls button:hover { background:color-mix(in srgb, var(--ctrl-text) 12%, var(--ctrl-bg)); }
 .zoom-label { width:44px; height:24px; font-size:12px; line-height:24px; text-align:center; font-variant-numeric:tabular-nums;
               background:var(--float-bg); color:var(--ctrl-text); border-radius:8px; box-shadow:var(--float-shadow); }
-.settings-panel { position:fixed; top:48px; left:0; width:480px; height:calc(100vh - 48px);
+.settings-panel { position:fixed; top:var(--header-h, 0px); left:0; bottom:0; width:480px; height:auto;
                   overflow-y:auto; z-index:2000; background:var(--panel);
                   border:1px solid var(--border); border-radius:0 var(--r) var(--r) 0; }
 .settings-panel .close { position:sticky; top:0; float:right; width:32px; height:32px; z-index:2;
@@ -450,7 +450,7 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 
 /* ===== スマホ対応 (ここから。上の古い指定を上書きするため、ファイルの最後に置く) ===== */
 /* 操作ボタンは地図の中に置く。画面の向きや幅が変わっても、地図の左下に付いてくる */
-.map-area > .map-controls { left:16px; }
+.map-area .map-controls { left:16px; }
 @supports (height: 100dvh) {
   .main { height:calc(100dvh - var(--header-h) - var(--banner-h) - var(--timeline-h)); }
 }
@@ -459,7 +459,7 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 .map-controls button, .history-row, .switch, .seg button, .update-actions button { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
 
 @media (max-width: 768px) {
-  .map-area > .map-controls { left:8px; bottom:8px; gap:6px; }
+  .map-area .map-controls { left:8px; bottom:8px; gap:6px; }
   .zoom-label { display:none; }
   .map-clock { top:8px; left:8px; padding:2px 8px; font-size:16px; line-height:22px; }
   .map-legend { left:64px; bottom:8px; max-width:calc(100% - 150px); padding:6px 8px; gap:4px; }
@@ -512,7 +512,7 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
   .hrow-meta { font-size:13px; line-height:17px; }
   .alert-card-title { font-size:20px; line-height:26px; }
   .alert-card-facts dd { font-size:16px; line-height:22px; }
-  .map-area > .map-controls { left:8px; bottom:8px; gap:6px; }
+  .map-area .map-controls { left:8px; bottom:8px; gap:6px; }
   .zoom-label { display:none; }
   .map-clock { top:8px; left:8px; font-size:16px; line-height:22px; padding:2px 8px; }
   .map-legend--tsunami { top:40px; bottom:auto; left:8px; }
@@ -522,13 +522,13 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 }
 
 /* ===== 津波情報パネル (白基調・tq-*) ===== */
-.tq-panel { --tq-line:#e1e5ec; --tq-text:#1a1f2b; --tq-sub:#5b6474; --tq-blue:#0090FF; display:flex; flex-direction:column; gap:12px; color:var(--tq-text); font-size:14px; line-height:20px; min-height:0; }
+.tq-panel { --tq-line:#e1e5ec; --tq-text:#1a1f2b; --tq-sub:#5b6474; --tq-blue:#0090FF; --tq-blue-text:#00619E; display:flex; flex-direction:column; gap:12px; color:var(--tq-text); font-size:14px; line-height:20px; min-height:0; }
 .tq-head { padding:0 0 10px 12px; border-left:4px solid var(--tq-blue); border-bottom:1px solid var(--tq-line); display:flex; flex-direction:column; gap:4px; }
 .tq-head-row { display:flex; align-items:center; gap:8px; }
 .tq-type { font-size:12px; font-weight:700; padding:2px 8px; border-radius:3px; }
 .tq-arrival { font-size:12px; font-weight:700; padding:2px 8px; border:1px solid var(--tq-line); border-radius:3px; color:var(--tq-sub); }
 .tq-arrival-observing { color:#c62828; border-color:#c62828; }
-.tq-arrival-arrived { color:var(--tq-blue); border-color:var(--tq-blue); }
+.tq-arrival-arrived { color:var(--tq-blue-text); border-color:var(--tq-blue); }
 .tq-arrival-expect { color:#8a5a00; border-color:#d9a441; }
 .tq-title { margin:0; font-size:18px; line-height:26px; font-weight:800; }
 .tq-issued { margin:0; font-size:12px; color:var(--tq-sub); font-variant-numeric:tabular-nums; }
@@ -544,7 +544,7 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 .tq-metric dt { font-size:11px; color:var(--tq-sub); }
 .tq-metric dd { margin:2px 0 0; font-size:14px; font-weight:700; overflow-wrap:anywhere; }
 .tq-metric dd small { font-size:11px; font-weight:400; margin-left:2px; color:var(--tq-sub); }
-.tq-metric-main dd { font-size:18px; font-weight:800; color:var(--tq-blue); font-variant-numeric:tabular-nums; }
+.tq-metric-main dd { font-size:18px; font-weight:800; color:var(--tq-blue-text); font-variant-numeric:tabular-nums; }
 .tq-regions { max-height:340px; overflow:auto; border:1px solid var(--tq-line); border-radius:4px; overscroll-behavior:contain; scrollbar-width:thin; }
 .tq-region { border-bottom:1px solid var(--tq-line); }
 .tq-region:last-child { border-bottom:0; }
@@ -555,10 +555,10 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 .tq-pref { font-weight:700; overflow-wrap:anywhere; }
 .tq-time { font-size:13px; color:var(--tq-sub); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .tq-height { justify-self:end; min-width:56px; text-align:center; font-size:13px; font-weight:800; padding:2px 6px; border-radius:3px; background:#eef1f5; color:var(--tq-text); }
-.tq-height[data-rank="3"] { background:#C800FF; color:#fff; }
-.tq-height[data-rank="2"] { background:#FF2800; color:#fff; }
+.tq-height[data-rank="3"] { background:#C800FF; color:#fff; text-shadow:0 0 2px rgba(0,0,0,.75), 0 0 1px rgba(0,0,0,.9); }
+.tq-height[data-rank="2"] { background:#FF2800; color:#fff; text-shadow:0 0 2px rgba(0,0,0,.75), 0 0 1px rgba(0,0,0,.9); }
 .tq-height[data-rank="1"] { background:#FFE600; color:#000; }
-.tq-height[data-rank="0"] { background:#0090FF; color:#fff; }
+.tq-height[data-rank="0"] { background:#0090FF; color:#fff; text-shadow:0 0 2px rgba(0,0,0,.75), 0 0 1px rgba(0,0,0,.9); }
 .tq-observed { border-top:1px solid var(--tq-line); padding-top:8px; position:relative; padding-bottom:20px; }
 .tq-sub { margin:0 0 6px; font-size:13px; font-weight:800; }
 .tq-empty { margin:0; font-size:13px; color:var(--tq-sub); }
@@ -590,3 +590,90 @@ button:focus-visible, .history-row:focus-visible, [role="button"]:focus-visible 
 .rail-dot { position:absolute; top:5px; right:5px; width:10px; height:10px; border-radius:50%; background:#e53935; border:2px solid #fff; }
 .rail-dot.ok { background:#2e7d32; }
 .tab-empty { margin:12px 4px; font-size:14px; color:#5b6474; }
+.set-header { padding:12px 48px 12px 16px; border-bottom:1px solid var(--border); }
+.set-header h2 { margin:0 0 6px; font-size:16px; }
+.set-header-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.set-header-actions .set-note { margin:0; }
+.set-header button, .set-confirm button { height:28px; padding:0 10px; font-size:12px; border:1px solid var(--border); border-radius:var(--r); background:var(--bg); color:var(--text); cursor:pointer; }
+.set-header button:disabled { opacity:.4; cursor:default; }
+.set-confirm { font-size:12px; }
+.set-hint { display:block; margin-top:2px; font-size:11px; font-weight:400; line-height:16px; color:var(--sub); }
+.set-reset { margin-left:8px; padding:0 6px; height:18px; font-size:10px; font-weight:400; line-height:16px; border:1px solid var(--accent); border-radius:var(--r); background:transparent; color:var(--accent); cursor:pointer; vertical-align:1px; }
+.set-dev > summary { position:sticky; top:0; z-index:1; margin:0 -16px 8px; padding:10px 16px; font-size:14px; font-weight:700; cursor:pointer; background:var(--panel); border-bottom:1px solid var(--border); }
+/* ===== 地図レイヤー(雨雲・キキクル・アメダス) ===== */
+.wx-tiles { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+.wx-tiles img { position:absolute; max-width:none; user-select:none; -webkit-user-drag:none; image-rendering:auto; }
+.wx-amedas { position:absolute; inset:0; pointer-events:none; }
+.wx-credit { position:absolute; left:76px; bottom:8px; z-index:5; max-width:calc(100% - 200px); display:flex; flex-wrap:wrap; gap:4px 12px;
+             padding:2px 8px; font-size:11px; line-height:16px; color:#dfe7f0; background:rgba(12,29,49,.78); border-radius:var(--r); pointer-events:none; }
+.wx-fail { color:#ef8a85; }
+.layer-menu { position:absolute; left:76px; bottom:56px; z-index:600; width:220px; padding:8px; display:flex; flex-direction:column; gap:6px;
+              background:var(--float-bg); color:var(--ctrl-text, var(--text)); border:1px solid var(--border); border-radius:8px; box-shadow:var(--float-shadow); }
+.layer-menu-title { display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:700; }
+.layer-menu-close { width:24px; height:24px; border:0; background:transparent; color:inherit; font-size:16px; cursor:pointer; }
+.layer-row { display:flex; justify-content:space-between; align-items:center; height:36px; padding:0 10px; font-size:13px;
+             border:1px solid var(--border); border-radius:var(--r); background:transparent; color:inherit; cursor:pointer; }
+.layer-row b { font-weight:700; color:var(--sub); }
+.layer-row.on { border-color:var(--accent, #4A9DFF); }
+.layer-row.on b { color:var(--accent, #4A9DFF); }
+.layer-menu-note { margin:0; font-size:11px; line-height:16px; color:var(--sub); }
+@media (max-width: 600px) { .layer-menu { left:68px; bottom:8px; } .wx-credit { left:8px; bottom:64px; max-width:calc(100% - 16px); } }
+/* ===== 画面分割 ===== */
+.map-area .pane { position:relative; min-width:0; min-height:0; overflow:hidden; background:var(--sea, var(--bg)); }
+.map-area[class*='layout-']:not(.layout-1) { display:grid; gap:2px; background:var(--border); }
+.map-area.layout-1 > .pane { position:absolute; inset:0; }
+.map-area.layout-2 { grid-template-columns:1fr 1fr; }
+.map-area.layout-3 { grid-template-columns:3fr 2fr; grid-template-rows:1fr 1fr; }
+.map-area.layout-3 > .pane-main { grid-row:1 / span 2; }
+.map-area.layout-4 { grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; }
+.map-area.layout-5 { grid-template-columns:2fr 1fr 1fr; grid-template-rows:1fr 1fr; }
+.map-area.layout-5 > .pane-main { grid-row:1 / span 2; }
+.pane-bar { position:absolute; top:8px; right:8px; z-index:6; display:flex; gap:4px; }
+.pane-bar button { height:24px; padding:0 8px; font-size:11px; border:1px solid var(--border); border-radius:var(--r); background:var(--float-bg); color:var(--ctrl-text, var(--text)); cursor:pointer; }
+.pane-bar button.on { border-color:var(--accent, #4A9DFF); color:var(--accent, #4A9DFF); }
+@media (max-width: 600px) {
+  .map-area[class*='layout-']:not(.layout-1) { display:block; }
+  .map-area > .pane:not(.pane-main) { display:none; }
+  .map-area > .pane-main { position:absolute; inset:0; }
+}
+/* ===== スライドショー ===== */
+@keyframes wx-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes pane-title-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
+@keyframes pane-progress { from { width:0; } to { width:100%; } }
+.wx-tiles img { animation:wx-fade .8s ease-out; }
+.wx-amedas { animation:wx-fade .8s ease-out; }
+.pane-title { position:absolute; top:8px; left:8px; z-index:6; padding:4px 12px; font-size:18px; font-weight:700; line-height:26px; letter-spacing:.04em;
+              color:#fff; background:rgba(12,29,49,.82); border-left:4px solid var(--accent, #4A9DFF); border-radius:var(--r); pointer-events:none;
+              animation:pane-title-in .5s ease-out; }
+.pane-progress { position:absolute; left:0; right:0; bottom:0; height:3px; z-index:6; background:rgba(255,255,255,.12); pointer-events:none; }
+.pane-progress i { display:block; height:100%; width:0; background:var(--accent, #4A9DFF); animation:pane-progress linear forwards; }
+/* ===== テスト機能 ===== */
+.test-panel h4 { margin:14px 0 6px; font-size:13px; }
+.test-grid { display:flex; flex-wrap:wrap; gap:6px; }
+.test-btn { height:30px; padding:0 10px; font-size:12px; border:1px solid var(--border); border-radius:var(--r); background:var(--bg); color:var(--text); cursor:pointer; }
+.test-btn:disabled { opacity:.4; cursor:default; }
+.test-btn.on { border-color:var(--accent, #4A9DFF); color:var(--accent, #4A9DFF); }
+.test-results, .test-log { list-style:none; margin:8px 0 0; padding:0; font-size:12px; line-height:18px; }
+.test-results li { display:grid; grid-template-columns:18px 1fr; gap:0 4px; padding:3px 0; border-bottom:1px solid var(--border); }
+.test-results li span { grid-column:2; color:var(--sub); font-size:11px; word-break:break-all; }
+.test-results li.ok b { color:#2e9e5b; } .test-results li.ng b { color:#d9534f; }
+.test-log { margin-top:12px; color:var(--sub); font-size:11px; }
+.tq-stale { margin:6px 0 0; padding:6px 8px; border:2px solid currentColor; border-radius:6px; font-size:13px; font-weight:700; background:var(--tq-card, transparent); color:#b00020; }
+.map-legend--estimate .map-legend-item { background: #fff8e1; color: #5d4037; border: 1px solid #8d6e63; font-weight: 600; }
+.map-legend--estimate { bottom: 48px; max-width: calc(100% - 96px); flex-wrap: wrap; }
+/* データ出典・ライセンス（設定画面） */
+.src-list { list-style:none; margin:0 0 8px; padding:0; display:grid; gap:10px; }
+.src-item { padding:8px 10px; border:1px solid var(--border); border-radius:6px; }
+.src-name { font-weight:700; margin-bottom:2px; }
+.src-line { font-size:12px; line-height:1.5; color:var(--sub); overflow-wrap:anywhere; }
+.src-note { font-style:normal; }
+.src-checking { color:#B45309; }
+.src-license { margin:8px 0 0; padding:8px; max-height:240px; overflow:auto; font-size:11px; line-height:1.4; white-space:pre-wrap; border:1px solid var(--border); border-radius:6px; }
+
+/* 視覚効果を減らす設定（UI-004）: 装飾的なアニメーション・遷移・自動スライドを止める。
+   地震情報そのもの（P波・S波の円、強震モニタの色）は情報なので止めない */
+@media (prefers-reduced-motion: reduce) {
+  .wx-tiles img, .wx-amedas, .pane-title { animation: none; }
+  .pane-progress { display: none; }
+  .loading-bar span, .loading-screen { transition: none; }
+}

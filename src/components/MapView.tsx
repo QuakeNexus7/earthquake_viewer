@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { CAMERA, createCamera, fit, selectPoints, step } from '../map/autoCamera';
+import { FORECAST_SYNTH_LABEL, LOCAL_ESTIMATE_LABEL } from '../calc/localDetect';
+import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { JAPAN_BOX, JAPAN_CENTER, MAX_ZOOM, MIN_ZOOM, latLonToSvg } from '../map/projection';
 import { MapCanvas } from './MapCanvas';
+import { WeatherLayers } from './WeatherLayers';
+import type { AmedasMode } from './WeatherLayers';
+import type { WeatherState } from '../data/useWeather';
 import type { Point } from '../map/projection';
-import { INTENSITY_COLORS, intensityLabel } from '../constants/colors';
+import { INTENSITY_COLORS, badgeStyle, intensityLabel } from '../constants/colors';
 import { destinationPointKm } from '../geo';
-import { hasNewBox } from '../calc/shakeGrid';
 import type { ShakeBox } from '../calc/shakeGrid';
 import { loadAreaLevel } from '../map/areaMap';
 import type { Station } from '../types/quake';
+import { guardedTimeout } from '../map/guardedTimeout';
 const SCALE = 0.0002834890929689943;
 const DEFAULT_PADDING = 40;
 const DEFAULT_MIN_SPAN_KM = 200;
@@ -25,9 +30,15 @@ export interface QuakeOverlay {
   ][];
   elapsedSec?: number | null;
   wavesEnded?: boolean;
+  /** 強震モニタからの独自推定（公式情報ではない）。凡例に注記を常時表示する */
+  estimated?: boolean;
 }
 interface Props {
+  /** 地図 Canvas の代替テキスト（UI-001） */
+  ariaLabel?: string;
   // 地震履歴などで選んだ震源へ移動する (押すたびに別オブジェクトにする)
+  cameraPoints?: { lat: number; lon: number; value: number }[];
+  eewActive?: boolean;
   flyTo?: { lat: number; lon: number } | null;
   zoom: number;
   center: Point;
@@ -48,16 +59,26 @@ interface Props {
     longitudeDeg: number;
     value: number;
   }[];
+  oceanDots?: {
+    id: string;
+    latitudeDeg: number;
+    longitudeDeg: number;
+  }[];
   shakeBoxes?: ShakeBox[];
   highlightPrefs?: string[];
   areaIntensities?: Record<string, number>;
   forecastAreas?: Record<string, number>;
+  /** forecastAreas が公式発表ではなく独自計算で合成した値であることを凡例に示す */
+  forecastSynthesized?: boolean;
   idleQuake?: {
     id: string;
     latitudeDeg: number;
     longitudeDeg: number;
   } | null;
   focusEventId?: string | null;
+  weather?: WeatherState;
+  amedasMode?: AmedasMode | null;
+  weatherOpacity?: number;
   tsunamiCoasts?: Record<string, number>;
   newQuakeInfo?: {
     token: number;
@@ -100,7 +121,7 @@ const textWidth = (t: string) => Array.from(t).reduce((w, ch) => w + (ch.charCod
 const boxDetail = (b: ShakeBox) => `| ${b.stationCount}点${b.plumValue !== undefined ? ` | PLUM ${b.plumValue.toFixed(1)}` : ''}`;
 const BADGE_H = 26;
 const BADGE_STEP = 32;
-export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFitToken = 0, homeToken = 0, autoFit = false, animateFit = true, fitPaddingPx = DEFAULT_PADDING, minFitSpanKm = DEFAULT_MIN_SPAN_KM, quakes, onMapReady, kyoshinDots = [], shakeBoxes = [], highlightPrefs = [], areaIntensities, forecastAreas, focusEventId, tsunamiCoasts, idleQuake = null, newQuakeInfo = null, flyTo = null }: Props) {
+export function MapView({ ariaLabel = '地図', zoom, center, onCenterChange, onFit, fitToken, shakeFitToken = 0, homeToken = 0, autoFit = false, animateFit = true, fitPaddingPx = DEFAULT_PADDING, minFitSpanKm = DEFAULT_MIN_SPAN_KM, quakes, onMapReady, kyoshinDots = [], oceanDots = [], shakeBoxes = [], highlightPrefs = [], areaIntensities, forecastAreas, forecastSynthesized = false, focusEventId, tsunamiCoasts, weather, amedasMode = null, weatherOpacity = 0.7, idleQuake = null, newQuakeInfo = null, flyTo = null, cameraPoints = [], eewActive = false }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tsunamiOn = !!tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0;
   const [size, setSize] = useState({ w: 1190, h: 912 });
@@ -235,7 +256,6 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
   const FIT_PRIORITY_WINDOW_MS = 10000;
   const FIT_MANUAL_HOLD_MS = 15000;
   const FIT_RADIUS_CAP_KM = 300;
-  const FIT_S_FOLLOW_CAP_KM = 600;
   const SMALL_QUAKE_MAX = 4.5;
   const lastFitRef = useRef<{
     prio: number;
@@ -268,6 +288,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     const target = computeFit(minX, maxX, minY, maxY);
     if (zoomOutOnly && target.z >= view.current.zoom - 0.01)
       return false;
+    camRef.current.hasGoal = false;
     if (latest.current.animateFit)
       setGoal(target.z, target.c);
     else
@@ -366,7 +387,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
   };
   useEffect(() => {
-    if (fitToken === 0)
+    if (fitToken === 0 || (autoFit && selectPoints(cameraPoints).length > 0))
       return;
     const qs = latest.current.quakes;
     if (qs.length === 0)
@@ -417,7 +438,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     setGoal(FLY_TO_ZOOM, c);
   }, [flyTo]);
   useEffect(() => {
-    if (shakeFitToken === 0)
+    if (shakeFitToken === 0 || autoFit)
       return;
     const f = boxesFrame(latest.current.shakeBoxes);
     if (f)
@@ -446,7 +467,8 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
           return;
         const ok = requestFit(kind, f.minX, f.maxX, f.minY, f.maxY);
         if (!ok && !retryTimer) {
-          retryTimer = window.setTimeout(() => {
+          // クリーンアップ後（alive=false）に発火して古い津波範囲へ fit しない（CODE-010）
+          retryTimer = guardedTimeout(() => alive, () => {
             const now = prevTsunamiPrefsRef.current;
             if (now.size === prefs.length && prefs.every((p) => now.has(p)))
               tryFit();
@@ -459,7 +481,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
       window.clearTimeout(retryTimer); };
   }, [tsunamiCoasts, autoFit]);
   useEffect(() => {
-    if (homeToken === 0 || !autoFit)
+    if (homeToken === 0 || !autoFit || engagedRef.current)
       return;
     if (tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0)
       return;
@@ -484,7 +506,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
   useEffect(() => {
     const was = prevShakeRef.current;
     prevShakeRef.current = shakeBoxes.length > 0;
-    if (!was || shakeBoxes.length > 0)
+    if (autoFit || !was || shakeBoxes.length > 0)
       return;
     manualHoldRef.current = 0;
     lastFitRef.current = { prio: -1, kind: null, at: 0 };
@@ -526,64 +548,73 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
       const p = latLonToSvg(q.latDeg, q.lonDeg);
       return { x: p.x, y: p.y, label: Number.isFinite(q.maxIntensityValue) && (q.maxIntensityValue as number) > 0 ? intensityLabel(q.maxIntensityValue as number) : undefined };
     });
-  const overlayKey = quakes.map((q) => `${q.latDeg},${q.lonDeg},${q.pRadiusKm},${q.sRadiusKm}`).join('|');
-  const lastBounds = useRef<{
-    minX: number;
-    maxX: number;
-    minY: number;
-    maxY: number;
-  } | null>(null);
-  const lastBoxes = useRef<ShakeBox[]>([]);
-  useEffect(() => {
-    if (!autoFit) {
-      lastBounds.current = null;
-      lastBoxes.current = [];
-      return;
-    }
-    const { shakeBoxes: boxes, view, quakes: qs } = latest.current;
-    const newBox = hasNewBox(lastBoxes.current, boxes);
-    lastBoxes.current = boxes;
-    const focus = qs.find((q) => q.id !== undefined && q.id === trackedRef.current?.id)
-      ?? qs.reduce<(typeof qs)[number] | null>((best, q) => (best === null || (q.maxIntensityValue ?? 0) > (best.maxIntensityValue ?? 0) ? q : best), null);
-    const focusC = focus ? latLonToSvg(focus.latDeg, focus.lonDeg) : null;
-    const focusRKm = focus?.sRadiusKm ? Math.min(focus.sRadiusKm, FIT_S_FOLLOW_CAP_KM) : 0;
-    const focusR = focusRKm > 0 && focus ? ((focusRKm * 1000) / Math.cos((focus.latDeg * Math.PI) / 180)) * SCALE : 0;
-    const xs: number[] = [], ys: number[] = [];
-    boxes.forEach((b) => {
-      if (focusC && focusR > 0) {
-        const c = latLonToSvg((b.latMin + b.latMax) / 2, (b.lonMin + b.lonMax) / 2);
-        const dx = c.x - focusC.x, dy = c.y - focusC.y;
-        const lim = focusR * 1.3;
-        if (dx * dx + dy * dy > lim * lim)
-          return;
-      }
-      const tl = latLonToSvg(b.latMax, b.lonMin);
-      const br = latLonToSvg(b.latMin, b.lonMax);
-      xs.push(tl.x, br.x);
-      ys.push(tl.y, br.y);
-    });
-    if (focusC && focusR > 0) {
-      xs.push(focusC.x - focusR, focusC.x + focusR);
-      ys.push(focusC.y - focusR, focusC.y + focusR);
-    }
-    if (xs.length === 0) {
-      lastBounds.current = null;
-      return;
-    }
-    const b = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
-    const prev = lastBounds.current;
-    const grew = !prev || b.minX < prev.minX || b.maxX > prev.maxX || b.minY < prev.minY || b.maxY > prev.maxY;
-    const inside = b.minX >= view.vx && b.maxX <= view.vx + view.vw && b.minY >= view.vy && b.maxY <= view.vy + view.vh;
-    if ((grew || newBox) && !inside) {
-      if (requestFit('SHAKE', b.minX, b.maxX, b.minY, b.maxY, true))
-        lastBounds.current = b;
-    }
-    else {
-      lastBounds.current = b;
-    }
-  }, [autoFit, shakeBoxes, overlayKey]);
   const view = useRef({ zoom, center, s0, s, vx, vy, size });
   view.current = { zoom, center, s0, s, vx, vy, size };
+  const camRef = useRef(createCamera({ x: center.x, y: center.y, k: s }));
+  const engagedRef = useRef(false); // 検出点を追った後、全体表示に戻すまで true
+  const camInput = useRef({ cameraPoints, eewActive, animateFit });
+  useLayoutEffect(() => {
+    camInput.current = { cameraPoints, eewActive, animateFit };
+  });
+  const requestRef = useRef<() => void>(() => { });
+  useLayoutEffect(() => {
+    requestRef.current = () => {
+      const t = performance.now();
+      if (t < manualHoldRef.current || tsunamiAlertRef.current)
+        return;
+      const pts = selectPoints(camInput.current.cameraPoints).map((p) => latLonToSvg(p.lat, p.lon));
+      if (pts.length === 0 && !engagedRef.current)
+        return;
+      const v = view.current;
+      const cam = camRef.current;
+      cam.now = { x: v.center.x, y: v.center.y, k: v.s };
+      const wentHome = fit(cam, pts, v.size, { ...JAPAN_CENTER, width: JAPAN_BOX.width, height: JAPAN_BOX.height }, camInput.current.eewActive, t);
+      if (pts.length > 0)
+        engagedRef.current = true;
+      else if (wentHome)
+        engagedRef.current = false;
+      if (cam.hasGoal)
+        cancelAnim();
+    };
+  });
+  useEffect(() => {
+    if (autoFit)
+      requestRef.current();
+  }, [autoFit, cameraPoints, fitToken]);
+  useEffect(() => {
+    if (!autoFit)
+      return;
+    const timer = window.setInterval(() => requestRef.current(), CAMERA.PERIOD_MS);
+    let raf = 0;
+    let last = performance.now();
+    const tick = (t: number) => {
+      const dt = Math.min(0.1, Math.max(0, (t - last) / 1000));
+      last = t;
+      const cam = camRef.current;
+      if (t < manualHoldRef.current)
+        cam.hasGoal = false;
+      if (cam.hasGoal) {
+        const v = view.current;
+        cam.now = { x: v.center.x, y: v.center.y, k: v.s };
+        if (camInput.current.animateFit)
+          step(cam, dt);
+        else {
+          cam.now = { ...cam.goal };
+          cam.hasGoal = false;
+        }
+        const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, 7 + Math.log2(cam.now.k / v.s0)));
+        const k = v.s0 * Math.pow(2, z - 7);
+        latest.current.onFit(z, clampCenterToJapan(cam.now, v.size.w / k, v.size.h / k));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      window.clearInterval(timer);
+      cancelAnimationFrame(raf);
+      camRef.current.hasGoal = false;
+    };
+  }, [autoFit]);
   // ホイール操作は1フレームに1回だけ反映する (イベントごとに App 全体を再描画すると遅くなるため)
   const wheelRef = useRef({ dy: 0, px: 0, py: 0, raf: 0 });
   useEffect(() => () => {
@@ -720,12 +751,21 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
     return () => window.clearInterval(t);
   }, [holdLeftSec]);
   return (<div ref={wrapRef} className="map-view" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onWheel={onWheel}>
-   <MapCanvas width={size.w} height={size.h} vx={vx} vy={vy} vw={vw} vh={vh} s={s} dots={kyoshinDots} dragging={dragging} highlightPrefs={highlightPrefs} areaIntensities={areaIntensities} forecastAreas={forecastAreas} tsunamiCoasts={tsunamiCoasts} epicenters={epicenters} onReady={onMapReady}/>
+   <div role="img" aria-label={ariaLabel} className="map-canvas-wrap"><MapCanvas width={size.w} height={size.h} vx={vx} vy={vy} vw={vw} vh={vh} s={s} dots={kyoshinDots} oceanDots={oceanDots} dragging={dragging} highlightPrefs={highlightPrefs} areaIntensities={areaIntensities} forecastAreas={forecastAreas} tsunamiCoasts={tsunamiCoasts} epicenters={epicenters} onReady={onMapReady}/></div>
+   {weather && <WeatherLayers weather={weather} amedasMode={amedasMode} opacity={weatherOpacity} view={{ vx, vy, vw, vh, s }} size={size}/>}
+   {forecastSynthesized && forecastAreas && Object.keys(forecastAreas).length > 0 && (<div className="map-legend map-legend--estimate" aria-label="地域別予測震度の注記">
+     <span className="map-legend-title">地域別予測震度</span>
+     <span className="map-legend-item">{FORECAST_SYNTH_LABEL}</span>
+   </div>)}
+   {quakes.some((q) => q.estimated) && (<div className="map-legend map-legend--estimate" aria-label="独自推定の凡例">
+     <span className="map-legend-title">P/S波の円</span>
+     <span className="map-legend-item">{LOCAL_ESTIMATE_LABEL}</span>
+   </div>)}
    {tsunamiCoasts && Object.keys(tsunamiCoasts).length > 0 && (<div className="map-legend map-legend--tsunami" aria-label="津波警報の凡例">
      <span className="map-legend-title">津波</span>
      {[...new Set(Object.values(tsunamiCoasts))].sort((a, b) => b - a).map((rank) => {
         const c = TSUNAMI_LEGEND[rank];
-        return c ? (<span key={rank} className="map-legend-item" style={{ background: c.bg, color: c.fg }}>{c.label}</span>) : null;
+        return c ? (<span key={rank} className="map-legend-item" style={badgeStyle(c)}>{c.label}</span>) : null;
       })}
     </div>)}
    {areaIntensities && Object.keys(areaIntensities).length > 0 && (<div className="map-legend" aria-label="震度分布の凡例">
@@ -733,7 +773,7 @@ export function MapView({ zoom, center, onCenterChange, onFit, fitToken, shakeFi
      {[...new Set(Object.values(areaIntensities))].sort((a, b) => b - a).map((scale) => {
         const label = intensityLabel(scale / 10);
         const c = INTENSITY_COLORS[label];
-        return c ? (<span key={scale} className="map-legend-item" style={{ background: c.bg, color: c.fg }}>{label}</span>) : null;
+        return c ? (<span key={scale} className="map-legend-item" style={badgeStyle(c)}>{label}</span>) : null;
       })}
     </div>)}
 

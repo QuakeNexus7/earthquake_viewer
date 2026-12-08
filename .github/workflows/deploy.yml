@@ -30,6 +30,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 本体のテストと lint を通ってからビルドする（CODE-034）。lint は警告数が基準値を超えると失敗する（package.json の --max-warnings）
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
       - name: Build
         run: npm run build
 

@@ -79,28 +79,28 @@ describe('津波 発表・引き上げ・引き下げ・解除', () => {
 });
 describe('強震モニター観測データ処理 (ShakeDetector)', () => {
   const r = (code: string, value: number) => ({ code, name: code, lat: 35, lon: 139, value });
-  it('1フレームだけでは検知せず、2フレーム連続で検知する', () => {
+  const run = (d: ShakeDetector, values: number[], start = 0) => values.map((v, i) => d.update([r('S1', v)], start + i * 1000));
+  it('変化が1フレームだけでは検知せず、続けて変化すると検知する', () => {
     const d = new ShakeDetector();
-    expect(d.update([r('S1', 1.0)], 1000).detected).toBe(false);
-    const s = d.update([r('S1', 1.0)], 2000);
-    expect(s.detected).toBe(true);
-    expect(s.newlyTriggered).toHaveLength(1);
+    const out = run(d, [...Array<number>(30).fill(0), 0.5, 1.0]);
+    expect(out[30].detected).toBe(false);
+    expect(out[31].detected).toBe(true);
+    expect(out[31].newlyTriggered).toHaveLength(1);
   });
   it('同じ時刻のフレーム (画像の取り直し) は二重に数えない', () => {
     const d = new ShakeDetector();
-    d.update([r('S1', 1.0)], 1000);
-    expect(d.update([r('S1', 1.0)], 1000).detected).toBe(false);
+    run(d, [...Array<number>(30).fill(0), 0.5]);
+    expect(d.update([r('S1', 1.0)], 30000).newlyTriggered).toHaveLength(0);
+    expect(d.update([r('S1', 1.0)], 30000).newlyTriggered).toHaveLength(0);
   });
-  it('閾値未満が10秒続くと解除され、観測点が消えると5秒で解除される', () => {
+  it('変化が収まると解除され、観測点が消えると5秒で解除される', () => {
     const d = new ShakeDetector();
-    d.update([r('S1', 1.0)], 0);
-    d.update([r('S1', 1.0)], 1000);
-    expect(d.update([r('S1', 0.1)], 2000).detected).toBe(true);
-    expect(d.update([r('S1', 0.1)], 12000).detected).toBe(false);
+    const out = run(d, [...Array<number>(30).fill(0), 0.5, 1.0, ...Array<number>(20).fill(1.0)]);
+    expect(out[31].detected).toBe(true);
+    expect(out[out.length - 1].detected).toBe(false);
     const d2 = new ShakeDetector();
-    d2.update([r('S1', 1.0)], 0);
-    d2.update([r('S1', 1.0)], 1000);
-    expect(d2.update([], 7000).detected).toBe(false);
+    run(d2, [...Array<number>(30).fill(0), 0.5, 1.0]);
+    expect(d2.update([], 37000).detected).toBe(false);
   });
   it('NaN の読み値は無視する', () => {
     const d = new ShakeDetector();

@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { ComponentProps } from 'react';
+import { useWallClock } from './data/useClock';
+import { mapAriaLabel } from './calc/mapSummary';
+import { usePrefersReducedMotion } from './components/usePrefersReducedMotion';
 import type { ReactElement } from 'react';
 import type { CSSProperties } from 'react';
 import { MapView } from './components/MapView';
@@ -15,30 +19,43 @@ import settingsIcon from './assets/images/ui/settings.svg';
 import { DEFAULT_ZOOM, JAPAN_CENTER, MAX_ZOOM, MIN_ZOOM, latLonToSvg, svgToLatLon } from './map/projection';
 import { findPrefecture, loadAreaLevel } from './map/areaMap';
 import type { Point } from './map/projection';
+import { FORECAST_SYNTH_LABEL, LOCAL_ESTIMATE_LABEL, localDetectHeading } from './calc/localDetect';
+import { isTsunamiStale, type TsunamiKeepState } from './calc/tsunamiStale';
 import { emitEEW, subscribeEEW } from './data/eewBus';
-import { connectRealtime, dedupeByOrigin, fetchRealHistory, isEarthquakeInfo } from './data/realSource';
+import { connectRealtime, dedupeByOrigin, fetchRealHistory, isEarthquakeInfo, mergeHistory } from './data/realSource';
+import { sweepTombstones } from './calc/eewTombstone';
 import type { ConnStatus, SourceKey } from './data/realSource';
 import { handleEEW } from './calc/eew';
 import { VP_KMPS, VS_KMPS, WAVE_END_KM, waveRadiusKm } from './calc/psWave';
+import { estimateHypocenter } from './calc/hypocenter';
+import { OCEAN_STATIONS } from './data/oceanStations';
 import { calcQuakeModel } from './calc/quakeModel';
 import { DOMESTIC_TSUNAMI_TEXT, ISSUE_TYPE_TITLE, damageThresholdScale, expectsDamage, findMatchingEvent, forecastScaleOf, isSameEvent, observedScaleOf, tsunamiThreat, wavesEndSec } from './calc/quakeInfo';
 import { minDistanceKmToPolyline } from './geo';
 import { startKyoshin } from './data/kyoshinSource';
 import { ShakeDetector } from './calc/shakeDetection';
 import { prefectureOfStation } from './data/prefCodes';
-import { usePage, Pager } from './components/Pager';
+import { Pager } from './components/Pager';
+import { usePage } from './components/usePage';
 import type { ShakeDetectionSnapshot } from './calc/shakeDetection';
 import { evaluateLevelMethod } from './calc/levelMethod';
 import type { LevelMethodResult } from './calc/levelMethod';
+import { nowMs } from './data/clock';
+import { useWeather } from './data/useWeather';
+import { PaneMap } from './components/PaneMap';
+import { TestPanel } from './components/TestPanel';
+import { makeEew, makeTsunami, runShake } from './data/testSim';
+import type { PaneLayers } from './components/PaneMap';
+import type { RiskKind } from './data/weather';
 import { calculatePlumForBoxes } from './calc/plum';
+const SHAKE_BOX_MIN_VALUE = 0.5; // 表示する最低の数値震度(震度1の下限)
 import { buildShakeBoxes, hasNewBox } from './calc/shakeGrid';
 import type { ShakeBox } from './calc/shakeGrid';
 import { KyoshinLegend } from './components/KyoshinLegend';
 import type { KyoshinReading } from './calc/kyoshin';
-import { INTENSITY_COLORS, TSUNAMI_COLORS, intensityLabel } from './constants/colors';
+import { INTENSITY_COLORS, TSUNAMI_COLORS, badgeStyle, intensityLabel } from './constants/colors';
 import { clampSetting, loadSettings, saveSettings } from './settings/settings';
 import type { SettingKey, Settings } from './settings/settings';
-import { playEEWSound, stopAllVoiceAudio } from './voice/voice';
 import { playSound, stopAllSounds, type SoundId } from './voice/sounds';
 import { scaleOfLabel } from './constants/colors';
 import { getMetricsSnapshot, recordApiError, recordDataEvent, recordKyoshinFrame, recordProcessing, startMetrics } from './dev/metrics';
@@ -67,16 +84,66 @@ const f1 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : '-');
 const fmtKm = (n: number) => (Number.isFinite(n) ? `${Math.round(n)}km` : '-');
 const fmtHeight = (n: number) => (Number.isFinite(n) ? `${n.toFixed(1)}m` : '不明');
 const pad = (n: number) => String(n).padStart(2, '0');
+// 履歴リスト。時刻や無関係な state の更新で再レンダリングされないよう memo 化する（PERF-003）
+const HistoryList = memo(function HistoryList({ history, selectedId, onSelect }: {
+    history: Quake[];
+    selectedId: string | undefined;
+    onSelect: (q: Quake) => void;
+}) {
+    return (<>
+    {history.map((q) => {
+            const hc = q.maxIntensityLabel ? INTENSITY_COLORS[q.maxIntensityLabel] : undefined;
+            return (<button key={q.id} type="button" className={`history-row${selectedId === q.id ? ' selected' : ''}`} style={hc ? { background: `color-mix(in srgb, ${hc.bg} 60%, #fff)` } : undefined} onClick={() => onSelect(q)}>
+                    <span className="hrow-badge" style={hc ? { background: hc.bg, color: hc.fg } : undefined}>{q.maxIntensityLabel ?? '-'}</span>
+                    <span className="hrow-info">
+                      <span className="h-place">{q.epicenterName}</span>
+                      <span className="h-time">{fmtJst(Date.parse(q.originTime), true)}</span>
+                    </span>
+                    <span className="hrow-meta">深さ:{fmtKm(q.depthKm)}<br />Mj :{f1(q.mj)}</span>
+                  </button>);
+        })}
+    </>);
+});
+const TSU_LABEL_RANK: Record<string, number> = {
+    '大津波警報 発表': 3, '津波警報 発表': 2, '津波注意報 発表': 1, '津波予報': 0, '津波の心配なし': 0,
+};
+// 時刻表示・波面アニメーションだけが時刻を購読する（PERF-003）。App ルートは時刻では再レンダリングされない
+function ClockText() {
+    const wall = useWallClock(500);
+    return <>{fmtJst(wall, true)}</>;
+}
+function TsunamiPanelLive(props: Omit<ComponentProps<typeof TsunamiPanel>, 'nowMs'>) {
+    const wall = useWallClock(500);
+    return <TsunamiPanel {...props} nowMs={wall}/>;
+}
+type MapViewProps = ComponentProps<typeof MapView>;
+function LiveMapView({ buildOverlays, fast, ...rest }: Omit<MapViewProps, 'quakes'> & {
+    buildOverlays: (wallMs: number) => QuakeOverlay[];
+    /** EEW・独自検知中など、波面を滑らかに動かす間は 100ms 間隔にする */
+    fast: boolean;
+}) {
+    const wall = useWallClock(fast ? 100 : 500);
+    return <MapView {...rest} quakes={buildOverlays(wall)}/>;
+}
 function fmtJst(ms: number, withDate: boolean) {
     const d = new Date(ms + 9 * 3600 * 1000);
     const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
     return withDate ? `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${t}` : t;
 }
+const PANE_DEFAULTS: PaneLayers[] = [
+    { radar: true, risk: 'なし', amedas: 'なし' },
+    { radar: false, risk: 'なし', amedas: '気温' },
+    { radar: false, risk: '土砂', amedas: 'なし' },
+    { radar: true, risk: 'なし', amedas: '降水量' },
+];
 function App() {
     const [state, setState] = useState<AppState>(1);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [leftTab, setLeftTab] = useState<'info' | 'shake' | 'tsunami'>('info');
     const [settings, setSettings] = useState<Settings>(() => loadSettings());
+    const weather = useWeather(settings.layerRadar, settings.layerRisk === 'なし' ? null : (settings.layerRisk as RiskKind), settings.layerAmedas !== 'なし');
+    const [layerMenuOpen, setLayerMenuOpen] = useState(false);
+    const paneCount = Math.min(Math.max(parseInt(settings.paneLayout, 10) || 1, 1), 5);
     const [dev, setDev] = useState<Record<string, boolean>>({});
     const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null);
     const [audioOn, setAudioOn] = useState(false);
@@ -92,18 +159,20 @@ function App() {
         if (Number.isFinite(q.latitudeDeg) && Number.isFinite(q.longitudeDeg))
             setFlyTo({ lat: q.latitudeDeg, lon: q.longitudeDeg });
     };
+    const selectHistoryRef = useRef(selectHistory);
+    useEffect(() => { selectHistoryRef.current = selectHistory; });
+    const onSelectHistory = useCallback((q: Quake) => selectHistoryRef.current(q), []);
     const [liveQuake, setLiveQuake] = useState<Quake | null>(null);
     const [selected, setSelected] = useState<Quake | null>(null);
     const [tsunami, setTsunami] = useState<TsunamiInfo | null>(null);
+    const [tsunamiKeep, setTsunamiKeep] = useState<TsunamiKeepState | null>(null);
     const tsunamiRef = useRef<TsunamiInfo | null>(null);
     tsunamiRef.current = tsunami;
     const tsuSuppressReleaseRef = useRef(false);
-    const kyoshinOn = true;
     const [conn, setConn] = useState<Partial<Record<SourceKey, {
         status: ConnStatus;
         at: number | null;
     }>>>({});
-    const [wall, setWall] = useState(() => Date.now());
     const [kyoshin, setKyoshin] = useState<{
         readings: KyoshinReading[];
         at: number | null;
@@ -125,7 +194,6 @@ function App() {
     });
     const [history, setHistory] = useState<Quake[]>([]);
     const [eewAt, setEewAt] = useState<number | null>(null);
-    const [now, setNow] = useState(() => performance.now());
     const [quakeStatus, setQuakeStatus] = useState<LoadStatus>('loading');
     const [stationStatus, setStationStatus] = useState<LoadStatus>('loading');
     const [mapStatus, setMapStatus] = useState<LoadStatus>('loading');
@@ -148,17 +216,16 @@ function App() {
     const eewPage = usePage(eewEvents.length, 10000);
     const shakeDetector = useRef(new ShakeDetector());
     const rawBoxes = useMemo(() => {
-        if (!kyoshinOn)
-            return [];
         const levelCodes = new Set([...levelMethod.exactStations, ...levelMethod.proxyStations].map((r) => r.code));
         return buildShakeBoxes(shakeDetection.activeStations, levelCodes);
-    }, [kyoshinOn, shakeDetection, levelMethod]);
-    const plumBoxes = useMemo(() => (shakeDetection.detected ? calculatePlumForBoxes(kyoshin.readings, rawBoxes) : []), [shakeDetection.detected, kyoshin.readings, rawBoxes]);
+    }, [shakeDetection, levelMethod]);
+    const cameraPoints = useMemo(() => shakeDetection.activeStations.map((st) => ({ lat: st.lat, lon: st.lon, value: st.value })), [shakeDetection]);
+    const plumBoxes = useMemo(() => (rawBoxes.length > 0 ? calculatePlumForBoxes(kyoshin.readings, rawBoxes) : []), [kyoshin.readings, rawBoxes]);
     const prevBoxesRef = useRef<ShakeBox[]>([]);
     useEffect(() => {
         const prev = prevBoxesRef.current;
         prevBoxesRef.current = rawBoxes;
-        if (!kyoshinOn || rawBoxes.length === 0 || !hasNewBox(prev, rawBoxes))
+        if (rawBoxes.length === 0 || !hasNewBox(prev, rawBoxes))
             return;
         if (settingsRef.current.autoZoomMode !== '自動' || state === 2 || state === 3)
             return;
@@ -170,7 +237,7 @@ function App() {
     }, [rawBoxes, plumBoxes]);
     const plumMax = plumBoxes.reduce((m, p) => Math.max(m, p.intensityValue), -Infinity);
     const localDetectedQuake = useMemo<Quake | null>(() => {
-        if (!kyoshinOn || !shakeDetection.detected || shakeDetection.activeStations.length === 0)
+        if (!shakeDetection.detected || shakeDetection.activeStations.length === 0)
             return null;
         const first = shakeDetection.activeStations[0];
         const method = levelMethod.triggered ? 'level' : plumBoxes.length > 0 ? 'plum' : 'unknown';
@@ -184,9 +251,14 @@ function App() {
             maxIntensityLabel: Number.isFinite(value) ? intensityLabel(value) : '-',
             maxIntensityValue: Number.isFinite(value) ? value : undefined,
             tsunamiLabel: '', tsunamiHeightM: NaN, tsunamiCoastName: '',
-            source: 'real', hasHypocenter: false, method,
+            source: 'local', hasHypocenter: false, method,
         };
-    }, [kyoshinOn, shakeDetection, levelMethod.triggered, plumBoxes.length, plumMax]);
+    }, [shakeDetection, levelMethod.triggered, plumBoxes.length, plumMax]);
+    const localHypo = useMemo(() => {
+        if (!shakeDetection.detected)
+            return null;
+        return estimateHypocenter(shakeDetection.activeStations.map((s) => ({ code: s.code, lat: s.lat, lon: s.lon, tMs: s.triggeredAtMs })));
+    }, [shakeDetection]);
     const [focusEventId, setFocusEventId] = useState<string | null>(null);
     const focusedQuake = focusEventId ? eewEvents.find((e) => e.eventId === focusEventId) ?? null : null;
     const stateRef = useRef(state);
@@ -255,11 +327,11 @@ function App() {
         liveRef.current = ev;
         setLiveQuake(ev);
         setSelected(null);
-        setState((Date.now() - Date.parse(ev.originTime)) / 1000 < EEW_PHASE_SEC ? 2 : 3);
+        setState((nowMs() - Date.parse(ev.originTime)) / 1000 < EEW_PHASE_SEC ? 2 : 3);
     };
     // 公式の震度速報・地震情報を受け取ったときの表示の切り替え
     handleQuakeInfoRef.current = (q: Quake) => {
-        const age = Date.now() - Date.parse(q.originTime);
+        const age = nowMs() - Date.parse(q.originTime);
         if (!(age >= -120000 && age <= INFO_MAX_AGE_MS))
             return;
         const isFollowUp = recentInfoRef.current.some((x) => isSameEvent(x, q));
@@ -330,27 +402,37 @@ function App() {
                 handleQuakeInfoRef.current(q);
                 announceQuake(q);
             },
-            onTsunami: (t) => { if (t)
-                recordDataEvent('津波情報', Date.now()); setTsunami(t); },
+            onTsunami: (t) => {
+                if (t)
+                    recordDataEvent('津波情報', Date.now());
+                // 有効な発表・解除を受信したら、期限切れスナップショットの継続状態をリセットする
+                setTsunamiKeep(null);
+                setTsunami(t ? { ...t, receivedAtMs: nowMs() } : null);
+            },
+            onTsunamiKeep: (validUntilMs) => setTsunamiKeep((prev) => prev
+                ? { sinceMs: prev.sinceMs, validUntilMs: Number.isFinite(validUntilMs) ? Math.max(validUntilMs, Number.isFinite(prev.validUntilMs) ? prev.validUntilMs : -Infinity) : prev.validUntilMs }
+                : { sinceMs: nowMs(), validUntilMs }),
             onStatus: (key, status, at) => setConn((prev) => ({ ...prev, [key]: { status, at: at ?? prev[key]?.at ?? null } })),
         }, () => settingsRef.current.reconnectSec);
     }, []);
+    const latestHistory: Quake | undefined = history[0];
     useEffect(() => {
         if (state !== 1 || liveQuake || localDetectedQuake)
             return;
-        const last = history[0];
+        const last = latestHistory;
         if (!last)
             return;
         setSelected(last);
         setState(4);
         if (Number.isFinite(last.latitudeDeg) && Number.isFinite(last.longitudeDeg))
             setFlyTo({ lat: last.latitudeDeg, lon: last.longitudeDeg });
-    }, [state, liveQuake, localDetectedQuake, history[0]?.id]);
+    }, [state, liveQuake, localDetectedQuake, latestHistory]);
     useEffect(() => {
         let alive = true;
         fetchRealHistory(settings.historyKeepCount).then((h) => {
             if (alive) {
-                setHistory(h);
+                // 再取得中に WebSocket で届いた新着を上書きで失わない（CODE-003）
+                setHistory((prev) => mergeHistory(prev, h, settingsRef.current.historyKeepCount));
                 setQuakeStatus(h.length > 0 ? 'done' : 'failed');
             }
         });
@@ -363,13 +445,21 @@ function App() {
         const t0 = performance.now();
         const gapFrames = Number.isFinite(kyoshinLastFrameRef.current) ? Math.max(0, Math.round((at - kyoshinLastFrameRef.current) / 1000) - 1) : 0;
         kyoshinLastFrameRef.current = at;
-        const detected = shakeDetector.current.update(readings, at);
+        const raw = shakeDetector.current.update(readings, at);
+        // 変化量だけで拾ったノイズ(震度0未満)は、検知として扱わない(箱・PLUM・震源計算・左のランプすべてに効く)
+        const activeStations = raw.activeStations.filter((st) => st.peakValue >= SHAKE_BOX_MIN_VALUE);
+        const detected: ShakeDetectionSnapshot = {
+            detected: activeStations.length > 0,
+            activeStations,
+            newlyTriggered: raw.newlyTriggered.filter((st) => st.peakValue >= SHAKE_BOX_MIN_VALUE),
+            startedAtMs: activeStations.length ? Math.min(...activeStations.map((x) => x.triggeredAtMs)) : null,
+        };
         const level = evaluateLevelMethod(detected.activeStations);
         setKyoshin({ readings, at, ok: true });
         setShakeDetection(detected);
         setLevelMethod(level);
         recordDataEvent('強震モニター', Date.now(), false);
-        recordKyoshinFrame(at, Date.now(), gapFrames);
+        recordKyoshinFrame(at, nowMs(), gapFrames);
         recordProcessing(performance.now() - t0);
     };
     useEffect(() => {
@@ -393,7 +483,8 @@ function App() {
         const r = handleEEW(msg, id && last !== undefined ? { eventId: id, serial: last } : null);
         if (!r)
             return;
-        recordDataEvent(r.action === '削除' ? 'EEW取消' : 'EEW', Date.now());
+        if (r.action !== '補完')
+            recordDataEvent(r.action === '削除' ? 'EEW取消' : 'EEW', Date.now());
         if (r.action === '削除') {
             const cur = liveRef.current;
             const known = cur?.eventId === id || eewListRef.current.some((x) => x.eventId === id);
@@ -403,7 +494,7 @@ function App() {
                 eewSoundGen.current++;
             if (audioOnRef.current && settingsRef.current.soundEffects)
                 void playSound('cancel');
-            eewTombstones.current.set(id, { serial: msg.reportNumber, at: Date.now(), cancelled: true });
+            eewTombstones.current.set(id, { serial: msg.reportNumber, at: nowMs(), cancelled: true });
             eewMemos.current.delete(id);
             const wasHeld = infoHoldRef.current.delete(id);
             officialRef.current.delete(id);
@@ -428,8 +519,50 @@ function App() {
         }
         if (!msg.payload)
             return;
-        const q = { ...msg.payload, reportNumber: msg.reportNumber };
+        const q = { ...msg.payload, reportNumber: msg.reportNumber, isFinal: msg.isFinal === true };
+        const prevQ = eewListRef.current.find((x) => x.eventId === q.eventId);
         eewMemos.current.set(q.eventId ?? '', msg.reportNumber);
+        const s = settingsRef.current;
+        // 初報の音声。alertKind が 'unknown'（P2P 経由で警報/予報を判定できない）の場合は鳴らさない（SEISMO-001）
+        const playInitial = () => {
+            if (!audioOnRef.current || q.alertKind === 'unknown')
+                return;
+            const isFc = q.isForecast === true;
+            const toneOn = s.soundEffects && (isFc ? s.eewForecastSound : s.eewWarningSound);
+            const toneId: SoundId = isFc
+                ? (scaleOfLabel(q.maxIntensityLabel) >= 30 ? 'eew-f3' : 'eew-f0')
+                : 'eew-warn';
+            const finalOn = s.soundEffects && msg.isFinal === true;
+            const gen = ++eewSoundGen.current;
+            eewSoundIdRef.current = id;
+            const alive = () => eewSoundGen.current === gen;
+            // 音声読み上げ（震源地名の読み上げ）は未実装のため、効果音のみ鳴らす（CODE-002）
+            if (!toneOn && !finalOn)
+                return;
+            void (async () => {
+                if (toneOn)
+                    await playSound(toneId);
+                if (!alive())
+                    return;
+                if (finalOn)
+                    await playSound('eew-final');
+            })();
+        };
+        if (r.action === '補完') {
+            // 他配信元の情報でマージ済みの同一報: 表示内容を差し替えるだけで、再表示・ズーム・再鳴動はしない（SEISMO-003）
+            const list = eewListRef.current.map((x) => (x.eventId === q.eventId ? q : x));
+            eewListRef.current = list;
+            setEewEvents(list);
+            if (liveRef.current?.eventId === q.eventId) {
+                liveRef.current = q;
+                setLiveQuake(q);
+            }
+            if (prevQ?.alertKind === 'unknown' && q.alertKind !== 'unknown')
+                playInitial(); // 種別が後着の Wolfx で確定した場合のみ、初報の音声を1回鳴らす
+            else if (msg.isFinal && !prevQ?.isFinal && audioOnRef.current && s.soundEffects)
+                void playSound('eew-final');
+            return;
+        }
         const list = [q, ...eewListRef.current.filter((x) => x.eventId !== q.eventId)];
         eewListRef.current = list;
         setEewEvents(list);
@@ -443,49 +576,12 @@ function App() {
         }
         if (r.action !== '更新' && !held && settingsRef.current.autoZoomMode === '自動')
             setFitToken((t) => t + 1);
-        const s = settingsRef.current;
         if (r.action === '更新') {
             if (audioOnRef.current && s.soundEffects)
                 void playSound(msg.isFinal ? 'eew-final' : 'eew-update');
             return;
         }
-        if (!audioOnRef.current)
-            return;
-        const sound = !q.isForecast || s.eewForecastSound;
-        const toneOn = s.soundEffects && (q.isForecast ? s.eewForecastSound : s.eewWarningSound);
-        const toneId: SoundId = q.isForecast
-            ? (scaleOfLabel(q.maxIntensityLabel) >= 30 ? 'eew-f3' : 'eew-f0')
-            : 'eew-warn';
-        const finalOn = s.soundEffects && msg.isFinal === true;
-        if (sound && s.eewWarningSound) {
-            const gen = ++eewSoundGen.current;
-            eewSoundIdRef.current = id;
-            const alive = () => eewSoundGen.current === gen;
-            void (async () => {
-                if (toneOn)
-                    await playSound(toneId);
-                if (!alive())
-                    return;
-                if (finalOn)
-                    await playSound('eew-final');
-                if (!alive())
-                    return;
-                await playEEWSound(q.epicenterName ?? '', 1);
-            })();
-        }
-        else if (toneOn || finalOn) {
-            const gen = ++eewSoundGen.current;
-            eewSoundIdRef.current = id;
-            const alive = () => eewSoundGen.current === gen;
-            void (async () => {
-                if (toneOn)
-                    await playSound(toneId);
-                if (!alive())
-                    return;
-                if (finalOn)
-                    await playSound('eew-final');
-            })();
-        }
+        playInitial();
     }), []);
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape')
@@ -493,34 +589,46 @@ function App() {
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     }, []);
-    const running = state === 2 || state === 3;
-    useEffect(() => {
-        if (!running)
-            return;
-        const id = window.setInterval(() => { setNow(performance.now()); setWall(Date.now()); }, 100);
-        return () => window.clearInterval(id);
-    }, [running]);
-    useEffect(() => {
-        const id = window.setInterval(() => setWall(Date.now()), 500);
-        return () => window.clearInterval(id);
-    }, []);
-    const elapsed = (state === 2 || state === 3) && baseQuake
-        ? (wall - Date.parse(baseQuake.originTime)) / 1000
+    // EEW 発生からの経過秒。時刻 state を持たず、必要な時点で現在時刻から計算する（PERF-003）
+    const elapsedAt = (wallMs: number, perfMs: number): number | null => (state === 2 || state === 3) && baseQuake
+        ? (wallMs - Date.parse(baseQuake.originTime)) / 1000
         : liveQuake
-            ? (wall - Date.parse(liveQuake.originTime)) / 1000
-            : eewAt === null ? null : (now - eewAt) / 1000;
+            ? (wallMs - Date.parse(liveQuake.originTime)) / 1000
+            : eewAt === null ? null : (perfMs - eewAt) / 1000;
+    const elapsedRef = useRef(elapsedAt);
+    useEffect(() => { elapsedRef.current = elapsedAt; });
     const tsu: TsunamiInfo | null = tsunami;
+    // 津波情報の鮮度。描画時点の時刻で判定し、変化したときだけ再レンダリングする（1 秒ごとに確認）
+    const staleNow = () => tsu ? isTsunamiStale(tsu, tsunamiKeep, nowMs()) : false;
+    const tsunamiStale = staleNow();
+    const [, bumpStale] = useReducer((x: number) => x + 1, 0);
+    useEffect(() => {
+        const id = window.setInterval(() => { if (staleNow() !== tsunamiStale) bumpStale(); }, 1000);
+        return () => window.clearInterval(id);
+    });
     const hasTsunami = tsu !== null && tsu.label !== '津波の心配なし';
     useEffect(() => {
         if (hasTsunami)
             setLeftTab('tsunami');
     }, [hasTsunami]);
     useEffect(() => {
-        if (state === 2 && elapsed !== null && elapsed >= EEW_PHASE_SEC)
-            setState(3);
-    }, [state, elapsed]);
+        if (state !== 2)
+            return;
+        const check = () => {
+            const e = elapsedRef.current(nowMs(), performance.now());
+            if (e !== null && e >= EEW_PHASE_SEC)
+                setState(3);
+        };
+        check();
+        const id = window.setInterval(check, 100);
+        return () => window.clearInterval(id);
+    }, [state]);
     useEffect(() => {
-        if (state !== 3 || hasTsunami || elapsed === null)
+        if (state !== 3 || hasTsunami)
+            return;
+        const check = () => {
+        const elapsed = elapsedRef.current(nowMs(), performance.now());
+        if (elapsed === null)
             return;
         const cur = liveRef.current;
         // 被害が出そうな地震は、S波が描画の終端に届くまでP波・S波を追い続ける
@@ -530,7 +638,7 @@ function App() {
         if (elapsed - EEW_PHASE_SEC >= holdSec) {
             const done = liveRef.current;
             if (done?.eventId) {
-                eewTombstones.current.set(done.eventId, { serial: eewMemos.current.get(done.eventId) ?? done.reportNumber ?? 0, at: Date.now(), cancelled: false });
+                eewTombstones.current.set(done.eventId, { serial: eewMemos.current.get(done.eventId) ?? done.reportNumber ?? 0, at: nowMs(), cancelled: false });
                 eewMemos.current.delete(done.eventId);
                 infoHoldRef.current.delete(done.eventId);
                 officialRef.current.delete(done.eventId);
@@ -549,15 +657,19 @@ function App() {
             setEewAt(null);
             setHomeToken((t) => t + 1);
         }
-    }, [state, hasTsunami, elapsed]);
+        };
+        check();
+        const id = window.setInterval(check, 100);
+        return () => window.clearInterval(id);
+    }, [state, hasTsunami]);
     useEffect(() => {
         const t = window.setInterval(() => {
-            const nowMs = Date.now();
-            const keep = eewListRef.current.filter((x) => x.eventId === liveRef.current?.eventId || nowMs - Date.parse(x.originTime) < 30 * 60 * 1000);
+            const nowMsv = nowMs();
+            const keep = eewListRef.current.filter((x) => x.eventId === liveRef.current?.eventId || nowMsv - Date.parse(x.originTime) < 30 * 60 * 1000);
             if (keep.length !== eewListRef.current.length) {
                 for (const x of eewListRef.current) {
                     if (!keep.includes(x) && x.eventId) {
-                        eewTombstones.current.set(x.eventId, { serial: eewMemos.current.get(x.eventId) ?? x.reportNumber ?? 0, at: nowMs, cancelled: false });
+                        eewTombstones.current.set(x.eventId, { serial: eewMemos.current.get(x.eventId) ?? x.reportNumber ?? 0, at: nowMsv, cancelled: false });
                         eewMemos.current.delete(x.eventId);
                         infoHoldRef.current.delete(x.eventId);
                         officialRef.current.delete(x.eventId);
@@ -566,15 +678,11 @@ function App() {
                 eewListRef.current = keep;
                 setEewEvents(keep);
             }
-            for (const [k, v] of eewTombstones.current)
-                if (nowMs - v.at > 30 * 60 * 1000)
-                    eewTombstones.current.delete(k);
+            // 墓標の掃除は EEW リストの増減に関係なく毎回行う（CODE-009）
+            sweepTombstones(eewTombstones.current, nowMsv);
         }, 60000);
         return () => window.clearInterval(t);
     }, []);
-    const TSU_LABEL_RANK: Record<string, number> = {
-        '大津波警報 発表': 3, '津波警報 発表': 2, '津波注意報 発表': 1, '津波予報': 0, '津波の心配なし': 0,
-    };
     const prevTsuRef = useRef<{
         rank: number;
         topName: string;
@@ -592,7 +700,6 @@ function App() {
                         : null;
         const isMajorAlert = (transition === 'announce' || transition === 'raise') && rank >= 2;
         if (audioOn && isMajorAlert) {
-            stopAllVoiceAudio();
             stopAllSounds();
             if (settingsRef.current.soundEffects) {
                 void playSound(rank >= 3 ? 'tsunami-major' : 'tsunami-signal');
@@ -620,13 +727,15 @@ function App() {
         .filter((r) => r.value >= 0.5)
         .map((r) => ({ code: r.code, name: r.name, peakValue: r.value }));
     const kyoshinDots = useMemo(() => {
-        if (!kyoshinOn)
-            return [];
         const limit = settings.renderLimitCount > 0 ? settings.renderLimitCount : Infinity;
         const calm = showAllPoints ? kyoshin.readings.filter((r) => r.value < 0.5) : [];
         const active = kyoshin.readings.filter((r) => r.value >= 0.5).sort((a, b) => b.value - a.value).slice(0, limit).reverse();
         return [...calm, ...active].map((r) => ({ id: r.code, latitudeDeg: r.lat, longitudeDeg: r.lon, value: r.value }));
-    }, [kyoshin.readings, showAllPoints, kyoshinOn, settings.renderLimitCount]);
+    }, [kyoshin.readings, showAllPoints, settings.renderLimitCount]);
+    // 海底地震津波観測網の点 (S-net / DONET / N-net / 相模湾)。強震モニターの「全観測点を表示」と一緒に出し入れする
+    const oceanDots = useMemo(() => showAllPoints
+        ? OCEAN_STATIONS.map((o) => ({ id: `${o.network}:${o.code}`, latitudeDeg: o.latitudeDeg, longitudeDeg: o.longitudeDeg }))
+        : [], [showAllPoints]);
     const kyoshinMax = kyoshin.readings.reduce((m, r) => Math.max(m, r.value), -Infinity);
     const [areaCenters, setAreaCenters] = useState<{
         name: string;
@@ -645,11 +754,12 @@ function App() {
         }).catch(() => { });
         return () => { alive = false; };
     }, []);
-    const forecastAreas = useMemo(() => {
+    // 地域別予測震度。公式の地域別予測がない場合のみ自前モデルで合成し、synthesized:true として画面に「独自計算による参考値」と明示する（API-009）
+    const forecastInfo = useMemo<{ areas: Record<string, number>; synthesized: boolean } | undefined>(() => {
         if (!quake || (state !== 2 && state !== 3) || !quake.hasHypocenter)
             return undefined;
         if (quake.forecastAreas && Object.keys(quake.forecastAreas).length > 0)
-            return quake.forecastAreas;
+            return { areas: quake.forecastAreas, synthesized: false };
         if (!Number.isFinite(quake.mj) || !Number.isFinite(quake.depthKm) || areaCenters.length === 0)
             return undefined;
         const announced = Number.isFinite(quake.maxIntensityValue) ? (quake.maxIntensityValue as number) : scaleOfLabel(quake.maxIntensityLabel) / 10;
@@ -685,8 +795,9 @@ function App() {
             if (scale > 0)
                 out[r.name] = scale;
         }
-        return Object.keys(out).length > 0 ? out : undefined;
+        return Object.keys(out).length > 0 ? { areas: out, synthesized: true } : undefined;
     }, [quake, state, areaCenters]);
+    const forecastAreas = forecastInfo?.areas;
     const detectTierRef = useRef(0);
     useEffect(() => {
         const tier = kyoshinMax >= 5 ? 2 : kyoshinMax >= 2 ? 1 : 0;
@@ -709,11 +820,11 @@ function App() {
     const overlayOf = (lat: number, lon: number, depth: number, elapsedSec: number | null, stationList: Station[], faultLine?: [
         number,
         number
-    ][], id?: string, maxIntensityValue?: number): QuakeOverlay => {
+    ][], id?: string, maxIntensityValue?: number, estimated?: boolean): QuakeOverlay => {
         const tq = elapsedSec === null ? null : Math.floor(elapsedSec / waveStep) * waveStep;
         const sRaw = tq === null ? null : waveRadiusKm(VS_KMPS, tq, depth);
         return {
-            id, maxIntensityValue,
+            id, maxIntensityValue, estimated,
             latDeg: lat, lonDeg: lon,
             pRadiusKm: tq === null ? null : endWave(waveRadiusKm(VP_KMPS, tq, depth)),
             sRadiusKm: endWave(sRaw),
@@ -721,9 +832,23 @@ function App() {
             wavesEnded: sRaw !== null && sRaw > WAVE_END_KM,
         };
     };
+    const reducedMotion = usePrefersReducedMotion();
+    const mapLabel = mapAriaLabel({
+        mode: (state === 2 || state === 3) && quake ? 'eew' : state === 4 && quake ? 'info' : state === 1 && liveQuake === null && localHypo ? 'local' : 'idle',
+        epicenterName: (state === 1 ? localDetectedQuake?.epicenterName : quake?.epicenterName) ?? undefined,
+        maxIntensityLabel: quake?.maxIntensityLabel ?? undefined,
+        eewCount: eewEvents.length,
+        tsunamiLabel: hasTsunami ? tsu?.label : null,
+        tsunamiStale,
+    });
+    const buildOverlays = (wall: number): QuakeOverlay[] => {
+    const elapsed = elapsedAt(wall, performance.now());
     const overlays: QuakeOverlay[] = [];
     if (showQuake && quake && quake.hasHypocenter !== false) {
         overlays.push(overlayOf(quake.latitudeDeg, quake.longitudeDeg, quake.depthKm, state === 4 ? null : elapsed, [], quake.faultLine, quake.eventId ?? quake.id, quake.maxIntensityValue));
+    }
+    if (state === 1 && liveQuake === null && localHypo) {
+        overlays.push(overlayOf(localHypo.lat, localHypo.lon, localHypo.depthKm, (wall - localHypo.originMs) / 1000, [], undefined, `local-hypo-${localDetectedQuake?.id ?? ''}`, Number.isFinite(plumMax) ? plumMax : undefined, true));
     }
     if (state !== 4) {
         for (const e of eewEvents) {
@@ -732,6 +857,8 @@ function App() {
             overlays.push(overlayOf(e.latitudeDeg, e.longitudeDeg, e.depthKm, (wall - Date.parse(e.originTime)) / 1000, [], e.faultLine, e.eventId, e.maxIntensityValue));
         }
     }
+    return overlays;
+    };
     const [eewPrefs, setEewPrefs] = useState<string[]>([]);
     useEffect(() => {
         if (state !== 2 && state !== 3) {
@@ -755,24 +882,6 @@ function App() {
 
     
 
-    useEffect(() => {
-        const SEQ = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a'];
-        const buf: string[] = [];
-        const onKey = (e: KeyboardEvent) => {
-            const tag = (e.target as HTMLElement | null)?.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-                return;
-            buf.push(e.key.length === 1 ? e.key.toLowerCase() : e.key);
-            if (buf.length > SEQ.length)
-                buf.shift();
-            if (buf.length === SEQ.length && SEQ.every((k, i) => buf[i] === k)) {
-                buf.length = 0;
-                void 0;
-            }
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
 
     
 
@@ -831,15 +940,17 @@ function App() {
     const banner: Banner = (() => {
         if (state === 1 && localDetectedQuake && liveQuake === null) {
             const facts: string[][] = [
-                ['方式', '揺れ検知'],
+                ['区分', '強震モニタからの独自検知（公式の緊急地震速報ではありません）'],
                 ['判定', levelMethod.triggered
-                        ? (levelMethod.basis === '100gal' ? 'レベル法（100gal）' : 'レベル法相当（震度換算）')
-                        : plumBoxes.length > 0 ? 'PLUM法（簡易）' : '-'],
+                        ? (levelMethod.basis === '100gal' ? 'レベル法相当（100gal観測）' : 'レベル法相当（震度換算）')
+                        : plumBoxes.length > 0 ? 'PLUM法相当（簡易）' : '-'],
                 ['検知観測点', `${shakeDetection.activeStations.length}点`],
             ];
             if (Number.isFinite(plumMax))
                 facts.push(['PLUM予測（最大）', `数値震度 ${f1(plumMax)}`]);
-            return { text: '揺れを検知', facts, bg: undefined, fg: undefined };
+            if (localHypo)
+                facts.push(['推定震源', LOCAL_ESTIMATE_LABEL]);
+            return { text: localDetectHeading(levelMethod.triggered ? (levelMethod.basis === '100gal' ? 'level100' : 'level') : plumBoxes.length > 0 ? 'plum' : 'unknown'), facts, bg: undefined, fg: undefined };
         }
         if ((state === 2 || state === 3) && quake) {
             const multi = eewEvents.length > 1 && eewSorted.length > 0;
@@ -850,19 +961,23 @@ function App() {
                 facts.push(['震央', q.epicenterName], ['規模', `Mj ${f1(q.mj)}`], ['深さ', fmtKm(q.depthKm)]);
             }
             else {
-                facts.push(['方式', q.method === 'plum' ? 'PLUM法' : q.method === 'level' ? 'レベル法' : '震源要素未確定']);
+                facts.push(['方式', q.source === 'local' ? `独自検知（${q.method === 'plum' ? 'PLUM法相当' : q.method === 'level' ? 'レベル法相当' : '方式不明'}）` : '震源要素未確定']);
             }
             if (q.maxIntensityLabel && q.maxIntensityLabel !== '-')
                 facts.push(['最大予測震度', q.maxIntensityLabel]);
+            if (forecastInfo?.synthesized)
+                facts.push(['地域別予測震度', FORECAST_SYNTH_LABEL]);
             const official = officialRef.current.get(q.eventId ?? q.id);
             if (official && (observedScaleOf(official) ?? 0) > 0)
                 facts.push(['観測最大震度', official.maxIntensityLabel ?? '-']);
-            if (q.isForecast !== undefined)
+            if (q.alertKind === 'unknown')
+                facts.push(['種別', '種別不明（P2P経由）']);
+            else if (q.isForecast !== undefined)
                 facts.push(['種別', q.isForecast ? '予報' : '警報']);
             if (multi)
                 facts.push(['同時発報', `${eewEvents.length}震源`]);
             return {
-                text: (quake.method === 'plum' ? '緊急地震速報（PLUM法）' : quake.method === 'level' ? '緊急地震速報（レベル法）' : '緊急地震速報') ,
+                text: quake.source === 'local' ? localDetectHeading(quake.method === 'level' ? 'level' : quake.method === 'plum' ? 'plum' : 'unknown') : '緊急地震速報',
                 facts, bg: maxColor?.bg ?? 'var(--accent)', fg: maxColor?.fg ?? 'var(--bg)',
                 pager: multi ? { index: idx, count: eewSorted.length } : undefined,
             };
@@ -880,7 +995,7 @@ function App() {
             return { text: ISSUE_TYPE_TITLE[selected.issueType ?? ''] ?? '地震情報', facts, cardBg: tone?.bg, cardFg: tone?.fg };
         }
         if (tsunamiShown && tsu && tsunamiColor)
-            return { text: tsu.label, facts: [['予想高さ', fmtHeight(tsu.heightM)]], bg: tsunamiColor.bg, fg: tsunamiColor.fg };
+            return { text: tsu.label, facts: [['予想高さ', fmtHeight(tsu.heightM)], ...(tsunamiStale ? [['注意', '情報の更新が停止中。公式情報を確認']] : [])], bg: tsunamiColor.bg, fg: tsunamiColor.fg };
         return { text: '地震情報なし', facts: [], bg: undefined, fg: undefined };
     })();
     const connKeys: SourceKey[] = ['eew', 'tsunami', 'p2p'];
@@ -910,7 +1025,7 @@ function App() {
             case '更新タイムアウト': {
                 if (m.lastUpdateAtMs === null)
                     return '受信待ち';
-                const age = Math.max(0, (Date.now() - m.lastUpdateAtMs) / 1000);
+                const age = Math.max(0, (nowMs() - m.lastUpdateAtMs) / 1000);
                 return age <= 15 ? `正常（最終更新 ${age.toFixed(0)}秒前）` : `タイムアウト疑い（${age.toFixed(0)}秒更新なし）`;
             }
             case 'データ優先度設定': return 'EEW > 揺れ検知 > 履歴選択（表示の優先順位）';
@@ -920,7 +1035,7 @@ function App() {
             }
             case 'パフォーマンス統計': return `平均 ${m.avgFps.toFixed(0)}fps / 受信 ${m.totalEvents}件 / エラー ${m.jsErrors + m.apiErrors}件`;
             case 'JavaScriptエラー検知': return m.jsErrors === 0 ? '0件' : `${m.jsErrors}件（最終: ${m.lastJsError ?? ''}）`;
-            case 'APIエラー検知': return m.apiErrors === 0 ? '0件' : `${m.apiErrors}件（最終: ${m.lastApiError ?? ''}）`;
+            case 'APIエラー検知': return (m.apiErrors === 0 ? '0件' : `${m.apiErrors}件（最終: ${m.lastApiError ?? ''}）`) + (m.eewDiscarded > 0 ? ` / EEW鮮度破棄 ${m.eewDiscarded}件（最終: ${m.lastEewDiscard ?? ''}）` : '');
             case 'WebSocket接続状態': return connText;
             case 'FPS低下履歴': return m.fpsDrops === 0 ? '低下なし' : `${m.fpsDrops}回（最低 ${m.minFps?.toFixed(0) ?? '-'}fps）`;
             case 'データ受信履歴': return m.history.length === 0 ? 'なし' : m.history.slice(0, 3).map((h) => `${fmtJst(h.atMs, false)} ${h.kind}`).join(' / ');
@@ -956,7 +1071,7 @@ function App() {
         </nav>
         <aside className="left-menu">
           <div className="left-title">{({ info: '地震情報', shake: '強震モニター', tsunami: '津波情報' } as const)[leftTab]}</div>
-          {leftTab === 'tsunami' && tsunamiShown && tsu && <TsunamiPanel info={tsu} nowMs={wall}/>}
+          {leftTab === 'tsunami' && tsunamiShown && tsu && <TsunamiPanelLive info={tsu} stale={tsunamiStale}/>}
           {leftTab === 'tsunami' && !tsunamiShown && <p className="tab-empty">津波の情報はありません</p>}
           {leftTab === 'info' && state !== 4 && banner.text !== '地震情報なし' && !(tsunamiShown && tsu && banner.text === tsu.label) && (<section className="card alert-card pager-host" aria-label="速報">
               <div className="alert-card-inner" style={(banner.cardBg ?? banner.bg) ? { background: banner.cardBg ?? banner.bg, color: banner.cardFg ?? banner.fg } : undefined}>
@@ -968,7 +1083,7 @@ function App() {
               {banner.pager && <Pager index={banner.pager.index} count={banner.pager.count}/>}
             </section>)}
           {leftTab === 'shake' && !shakeDetection.detected && <p className="tab-empty">揺れは検知されていません</p>}
-          {leftTab === 'shake' && kyoshinOn && liveStations.length > 0 && (() => {
+          {leftTab === 'shake' && liveStations.length > 0 && (() => {
             const LIMIT = 12;
             const all = [...liveStations].sort((a, b) => b.peakValue - a.peakValue);
             const groups: {
@@ -993,7 +1108,7 @@ function App() {
                 shown += items.length;
                 const c = INTENSITY_COLORS[g.label];
                 nodes.push(<div key={`g-${g.label}`} className="shake-group">
-                  <div className="shake-group-head" style={c ? { background: c.bg, color: c.fg } : undefined}>震度{g.label}</div>
+                  <div className="shake-group-head" style={c ? badgeStyle(c) : undefined}>震度{g.label}</div>
                   <div className="shake-places">
                     {items.map((st) => {
                         const pref = prefectureOfStation(st.code);
@@ -1007,7 +1122,7 @@ function App() {
                 <div className="shake-card-title">揺れを検知</div>
                 {nodes}
                 {rest > 0 && <div className="shake-card-sub">ほか{rest}点</div>}
-                <div className="shake-card-sub">{fmtJst(wall, true)} 現在・検知{all.length}点</div>
+                <div className="shake-card-sub"><ClockText/> 現在・検知{all.length}点</div>
                 <div className="shake-card-note">強震モニターによる参考表示です</div>
               </section>);
         })()}
@@ -1021,7 +1136,7 @@ function App() {
                 <h2>発生中の地震 <span className="label">{eewEvents.length}件</span></h2>
                 <div className="multi-list">
                   <button key={e.eventId ?? e.id} type="button" className={`multi-row${active ? ' active' : ''}`} onClick={() => setFocusEventId(active ? null : (e.eventId ?? null))}>
-                    <span className="multi-int" style={c ? { background: c.bg, color: c.fg } : undefined}>{e.maxIntensityLabel ?? '-'}</span>
+                    <span className="multi-int" style={c ? badgeStyle(c) : undefined}>{e.maxIntensityLabel ?? '-'}</span>
                     <span className="multi-name">{e.epicenterName}</span>
                     <span className="multi-sub">M{f1(e.mj)}{e.reportNumber !== undefined ? ` 第${e.reportNumber}報` : ''}</span>
                   </button>
@@ -1033,43 +1148,60 @@ function App() {
           {leftTab === 'info' && <section className="card history">
             <h2 className="history-title">地震履歴</h2>
             <div className="history-list">
-              {history.map((q) => {
-            const hc = q.maxIntensityLabel ? INTENSITY_COLORS[q.maxIntensityLabel] : undefined;
-            return (<button key={q.id} type="button" className={`history-row${state === 4 && (selected?.id ?? liveQuake?.id) === q.id ? ' selected' : ''}`} style={hc ? { background: `color-mix(in srgb, ${hc.bg} 60%, #fff)` } : undefined} onClick={() => selectHistory(q)}>
-                    <span className="hrow-badge" style={hc ? { background: hc.bg, color: hc.fg } : undefined}>{q.maxIntensityLabel ?? '-'}</span>
-                    <span className="hrow-info">
-                      <span className="h-place">{q.epicenterName}</span>
-                      <span className="h-time">{fmtJst(Date.parse(q.originTime), true)}</span>
-                    </span>
-                    <span className="hrow-meta">深さ:{fmtKm(q.depthKm)}<br />Mj :{f1(q.mj)}</span>
-                  </button>);
-        })}
+              <HistoryList history={history} selectedId={state === 4 ? (selected?.id ?? liveQuake?.id) : undefined} onSelect={onSelectHistory}/>
             </div>
           </section>}
         </aside>
 
-        <div className="map-area" id="map-area">
-          <MapView flyTo={flyTo} zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか'} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} quakes={overlays} kyoshinDots={kyoshinDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} focusEventId={focusEventId} idleQuake={state === 4 && selected ? (hasEpicenter(selected) ? selected : null) : (history[0] ?? null)} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
-          {kyoshinOn && <KyoshinLegend />}
-          <div className={`map-clock${hasTsunami ? ' map-clock--tsunami' : ''}`}>{fmtJst(wall, true)}</div>
+        <div className={`map-area layout-${paneCount}`} id="map-area">
+          <div className="pane pane-main">
+          <LiveMapView ariaLabel={mapLabel} fast={state === 2 || state === 3 || (state === 1 && liveQuake === null && localHypo !== null)} buildOverlays={buildOverlays} weather={weather} amedasMode={settings.layerAmedas === 'なし' ? null : (settings.layerAmedas as '気温' | '降水量')} weatherOpacity={settings.layerOpacity / 100} flyTo={flyTo} zoom={zoom} center={center} onCenterChange={setCenter} onFit={(z, c) => { setZoom(z); setCenter(c); }} fitToken={fitToken} shakeFitToken={shakeFitToken} cameraPoints={cameraPoints} eewActive={liveQuake !== null} homeToken={homeToken} autoFit={settings.autoZoomMode === '自動'} animateFit={settings.zoomAnim === '滑らか' && !reducedMotion} fitPaddingPx={settings.autoZoomPaddingPx} minFitSpanKm={settings.autoZoomMinSpanKm} kyoshinDots={kyoshinDots} oceanDots={oceanDots} shakeBoxes={shakeBoxes} highlightPrefs={eewPrefs} areaIntensities={state === 4 ? selected?.intensityAreas : undefined} forecastAreas={forecastAreas} forecastSynthesized={forecastInfo?.synthesized === true} focusEventId={focusEventId} idleQuake={state === 4 && selected ? (hasEpicenter(selected) ? selected : null) : (history[0] ?? null)} tsunamiCoasts={hasTsunami ? tsu?.coastLevels : undefined} onMapReady={(ok) => setMapStatus(ok ? 'done' : 'failed')}/>
+          <KyoshinLegend />
+          <div className={`map-clock${hasTsunami ? ' map-clock--tsunami' : ''}`}><ClockText/></div>
           <div className="map-controls">
             <button type="button" className="fit" aria-label="全国表示" onClick={resetView}><Icon src={fitIcon} size={24}/></button>
             <button type="button" aria-label="拡大" onClick={zoomIn}>＋</button>
             <div className="zoom-label">{Math.round(100 * Math.pow(2, zoom - 7))}%</div>
             <button type="button" aria-label="縮小" onClick={zoomOut}>－</button>
+            <button type="button" aria-label="レイヤー" aria-pressed={layerMenuOpen} onClick={() => setLayerMenuOpen((v) => !v)}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+            </button>
             <button type="button" aria-label="設定" onClick={() => setSettingsOpen(true)}><Icon src={settingsIcon} size={20}/></button>
           </div>
+          {layerMenuOpen && (() => {
+            const cycle = (key: 'layerRisk' | 'layerAmedas', opts: string[]) => changeSetting(key, opts[(opts.indexOf(settings[key]) + 1) % opts.length]);
+            const riskOpts = ['なし', '土砂', '浸水'];
+            const amedasOpts = ['なし', '気温', '降水量'];
+            return (<div className="layer-menu" role="group" aria-label="地図のレイヤー">
+              <div className="layer-menu-title">レイヤー<button type="button" className="layer-menu-close" aria-label="閉じる" onClick={() => setLayerMenuOpen(false)}>×</button></div>
+              <button type="button" className={`layer-row${settings.layerRadar ? ' on' : ''}`} aria-pressed={settings.layerRadar} onClick={() => changeSetting('layerRadar', !settings.layerRadar)}><span>雨雲レーダー</span><b>{settings.layerRadar ? 'ON' : 'OFF'}</b></button>
+              <button type="button" className={`layer-row${settings.layerRisk !== 'なし' ? ' on' : ''}`} onClick={() => cycle('layerRisk', riskOpts)}><span>キキクル</span><b>{settings.layerRisk}</b></button>
+              <button type="button" className={`layer-row${settings.layerAmedas !== 'なし' ? ' on' : ''}`} onClick={() => cycle('layerAmedas', amedasOpts)}><span>アメダス</span><b>{settings.layerAmedas}</b></button>
+              <button type="button" className={`layer-row${paneCount > 1 ? ' on' : ''}`} onClick={() => changeSetting('paneLayout', `${(paneCount % 5) + 1}画面`)}><span>画面分割</span><b>{paneCount}画面</b></button>
+              <p className="layer-menu-note">重ねて表示できます。濃さは設定から変えられます。</p>
+            </div>);
+          })()}
+          </div>
+          {Array.from({ length: paneCount - 1 }, (_, i) => (
+            <PaneMap key={i + 1} index={i + 1} slideshow={settings.paneSlideshow} slideSec={settings.paneSlideSec} defaults={PANE_DEFAULTS[i]} render={(a) => (
+              <MapView weather={a.weather} amedasMode={a.amedasMode} weatherOpacity={settings.layerOpacity / 100} flyTo={null} zoom={a.zoom} center={a.center} onCenterChange={a.onCenterChange} onFit={a.onFit} fitToken={0} autoFit={false} quakes={[]} kyoshinDots={[]} oceanDots={[]} shakeBoxes={[]} highlightPrefs={[]} idleQuake={null} onMapReady={() => { }}/>
+            )}/>
+          ))}
         </div>
 
       </div>
 
-      {settingsOpen && (<SettingsPanel settings={settings} onChange={changeSetting} onPreviewSound={previewSound} dev={dev} onDev={(name, on) => setDev((d) => ({ ...d, [name]: on }))} onClose={() => setSettingsOpen(false)}/>)}
+      {settingsOpen && (<SettingsPanel settings={settings} onChange={changeSetting} onPreviewSound={previewSound} dev={dev} onDev={(name, on) => setDev((d) => ({ ...d, [name]: on }))} onClose={() => setSettingsOpen(false)} testTools={!import.meta.env.DEV ? undefined : (<TestPanel
+        onAudioOn={() => setAudioOn(true)}
+        onEew={(k) => emitEEW(makeEew(k))}
+        onTsunami={(k) => { setTsunamiKeep(null); const t = makeTsunami(k); setTsunami(t ? { ...t, receivedAtMs: nowMs(), validUntilMs: nowMs() + 3600_000 } : null); }}
+        onShake={(k) => runShake(k, (r, at) => processKyoshinFrame(r, at), () => { })}/>)}/>)}
 
       {devOn.length > 0 && (<aside className="dev-panel">
           {devOn.map((n) => <div key={n}>{n}: {devValue(n)}</div>)}
         </aside>)}
 
-      <UpdateWatcher/>
+      <UpdateWatcher alertActive={eewEvents.length > 0 || hasTsunami || state === 2 || state === 3}/>
       <LoadingScreen done={!loading} items={[
             { label: '地震データ', status: quakeStatus },
             { label: '観測点データ', status: stationStatus },

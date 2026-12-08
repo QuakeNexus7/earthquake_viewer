@@ -1,3 +1,5 @@
+// 【未接続・未実装】この関数（withHome）は画面のどこからも呼ばれていない。自宅の予想震度は表示されない。
+// 防災計算として「実装済み」と誤認されないための注記（CODE-014）。使う場合は結果の検証と表示（独自計算である旨の明示）が必要。
 import { haversineKm } from '../geo';
 import { calcQuakeModel } from './quakeModel';
 import { intensityLabel } from '../constants/colors';

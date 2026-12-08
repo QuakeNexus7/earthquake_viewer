@@ -24,6 +24,7 @@ function isTrustedSender(event) {
 
 // 強震モニターの画像だけ取得を許可する(それ以外のURLは拒否)。
 // 前方一致ではなく、URLを解析して protocol/host/path/拡張子まで検証する。
+const { buildCsp } = require('./csp.cjs');
 const KMONI_HOST = 'www.kmoni.bosai.go.jp';
 const KMONI_PATH = '/data/map_img/RealTimeImg/jma_s/';
 const KMONI_MAX_BYTES = 5 * 1024 * 1024;
@@ -119,7 +120,7 @@ app.whenReady().then(() => {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://www.kmoni.bosai.go.jp; media-src 'self' blob:; connect-src 'self' https://api.p2pquake.net wss://api.p2pquake.net https://ws-api.wolfx.jp wss://ws-api.wolfx.jp http://www.kmoni.bosai.go.jp; font-src 'self' data:; object-src 'none'; base-uri 'self'"
+          buildCsp()
         ]
       }
     });

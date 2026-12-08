@@ -8,7 +8,7 @@ import { mjToMw } from '../src/calc/magnitude';
 import { withHome } from '../src/calc/homeQuake';
 import { MUNI_AREAS } from '../src/data/muniAreas';
 import { parseWolfxTsunami, parseTsunamiObservations, normShindo } from '../src/data/realSource';
-import { tsunamiRank } from '../src/components/TsunamiPanel';
+import { tsunamiRank } from '../src/components/tsunamiPanelLogic';
 import type { Quake } from '../src/types/quake';
 describe('tsunamiBand (気象庁公式区分, 生値で判定)', () => {
   it('0.2m未満は発表なし', () => {

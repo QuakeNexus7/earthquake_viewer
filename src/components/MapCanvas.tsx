@@ -12,6 +12,11 @@ export interface Dot {
   longitudeDeg: number;
   value: number;
 }
+export interface OceanDot {
+  id: string;
+  latitudeDeg: number;
+  longitudeDeg: number;
+}
 interface Props {
   width: number;
   height: number;
@@ -21,6 +26,7 @@ interface Props {
   vh: number;
   s: number;
   dots: Dot[];
+  oceanDots?: OceanDot[];
   dragging: boolean;
   highlightPrefs?: string[];
   areaIntensities?: Record<string, number>;
@@ -61,9 +67,12 @@ function themeColors(cv: HTMLCanvasElement) {
   const get = (name: string, fallback: string) => st.getPropertyValue(name).trim() || fallback;
   return { land: get('--land', '#ffffff'), landLine: get('--land-line', '#b3c0cf'), bg: get('--bg', '#0b0f1e') };
 }
-export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, highlightPrefs = [], areaIntensities, forecastAreas, tsunamiCoasts, epicenters = [], onReady }: Props) {
+export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, oceanDots = [], dragging, highlightPrefs = [], areaIntensities, forecastAreas, tsunamiCoasts, epicenters = [], onReady }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [ver, setVer] = useState(0);
+  // コールバックは ref 経由で呼ぶ（effect の依存配列に入れて地図の読み込みをやり直さないため。CODE-011）
+  const onReadyRef = useRef(onReady);
+  useEffect(() => { onReadyRef.current = onReady; });
   const want = levelFor(s);
   const lvl = dragging ? Math.max(0, want - 1) : want;
   const areaWant = areaLevelFor(s);
@@ -73,6 +82,10 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
     const p = latLonToSvg(d.latitudeDeg, d.longitudeDeg);
     return { x: p.x, y: p.y, value: d.value, active: d.value >= 0.5, color: kyoshinColor(d.value) };
   }), [dots]);
+  const preparedOcean = useMemo(() => oceanDots.map((d) => {
+    const p = latLonToSvg(d.latitudeDeg, d.longitudeDeg);
+    return { x: p.x, y: p.y };
+  }), [oceanDots]);
   useEffect(() => {
     let alive = true;
     // 県の境界と地域データの両方が読み終わり、最初の描画まで済んでから「準備完了」とする
@@ -85,9 +98,9 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
       setVer((v) => v + 1);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (alive)
-          onReady?.(true);
+          onReadyRef.current?.(true);
       }));
-    }).catch(() => { if (alive) onReady?.(false); });
+    }).catch(() => { if (alive) onReadyRef.current?.(false); });
     loadLevel(want).then(() => { if (alive)
       setVer((v) => v + 1); }).catch(() => { });
     loadAreaLevel(areaWant).then(() => { if (alive)
@@ -192,6 +205,19 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
       }
       // 強震モニターの点: 地図の上・震源とスクエアの下に描く
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // 海底地震津波観測網 (S-net / DONET / N-net / 相模湾): 機能は未実装のため、灰色の縁取りだけの丸。強震モニターの点より下に描く
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#9aa0a6';
+      ctx.globalAlpha = hasTsunamiCoasts ? 0.35 : 0.85;
+      for (const d of preparedOcean) {
+        const x = (d.x - vx) * s, y = (d.y - vy) * s;
+        if (x < -6 || y < -6 || x > width + 6 || y > height + 6)
+          continue;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
       ctx.lineWidth = 1;
       ctx.strokeStyle = '#ffffff';
       for (const d of prepared) {
@@ -324,6 +350,6 @@ export function MapCanvas({ width, height, vx, vy, vw, vh, s, dots, dragging, hi
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [width, height, vx, vy, vw, vh, s, lvl, areaLvl, ver, prepared, highlightPrefs, areaIntensities, forecastAreas, tsunamiCoasts, hasTsunamiCoasts, epicenters]);
+  }, [width, height, vx, vy, vw, vh, s, lvl, areaLvl, ver, prepared, preparedOcean, highlightPrefs, areaIntensities, forecastAreas, tsunamiCoasts, hasTsunamiCoasts, epicenters]);
   return <canvas ref={ref} className="map-canvas" style={{ width, height }}/>;
 }
