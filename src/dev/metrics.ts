@@ -15,6 +15,9 @@ export interface MetricsSnapshot {
   lastJsError: string | null;
   apiErrors: number;
   lastApiError: string | null;
+  /** 鮮度判定で破棄した EEW の件数（SEISMO-006） */
+  eewDiscarded: number;
+  lastEewDiscard: string | null;
   totalEvents: number;
   history: DataEvent[];
   lastUpdateAtMs: number | null;
@@ -44,6 +47,8 @@ const s = {
   lastJsError: null as string | null,
   apiErrors: 0,
   lastApiError: null as string | null,
+  eewDiscarded: 0,
+  lastEewDiscard: null as string | null,
   totalEvents: 0,
   history: [] as DataEvent[],
   lastUpdateAtMs: null as number | null,
@@ -160,6 +165,10 @@ export function recordApiError(source: string) {
   s.apiErrors += 1;
   s.lastApiError = source;
 }
+export function recordEewDiscard(reason: string, clockSynced: boolean) {
+  s.eewDiscarded += 1;
+  s.lastEewDiscard = `${reason}（時計${clockSynced ? '同期済み' : '未同期'}）`;
+}
 export function getMetricsSnapshot(): MetricsSnapshot {
   return {
     startedAtMs: s.startedAtMs,
@@ -174,6 +183,8 @@ export function getMetricsSnapshot(): MetricsSnapshot {
     lastJsError: s.lastJsError,
     apiErrors: s.apiErrors,
     lastApiError: s.lastApiError,
+    eewDiscarded: s.eewDiscarded,
+    lastEewDiscard: s.lastEewDiscard,
     totalEvents: s.totalEvents,
     history: [...s.history],
     lastUpdateAtMs: s.lastUpdateAtMs,

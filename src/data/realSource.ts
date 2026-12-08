@@ -1,12 +1,16 @@
+import { createEewMerger } from '../calc/eewMerge';
 import type { EEWMessage, Quake, TsunamiInfo, TsunamiObservation } from '../types/quake';
-import { recordApiError } from '../dev/metrics';
+import { recordApiError, recordEewDiscard } from '../dev/metrics';
+import { clockSynced, nowMs } from './clock';
+import { evaluateEewFreshness } from '../calc/eewFreshness';
 import { MUNI_AREAS } from './muniAreas';
 import { mjToMw } from '../calc/magnitude';
 const URL_WOLFX_EEW = 'wss://ws-api.wolfx.jp/jma_eew';
 const URL_WOLFX_TSUNAMI = 'wss://ws-api.wolfx.jp/jma_tsunami';
 const URL_P2P_WS = 'wss://api.p2pquake.net/v2/ws';
 const URL_P2P_HISTORY = 'https://api.p2pquake.net/v2/history';
-export const MAX_EEW_AGE_SEC = 300;
+// EEW の鮮度判定は calc/eewFreshness.ts に集約（SEISMO-006）。既存 import 互換のため再エクスポートする
+export { MAX_EEW_AGE_SEC } from '../calc/eewFreshness';
 export type SourceKey = 'p2p' | 'eew' | 'tsunami';
 export type ConnStatus = 'connecting' | 'open' | 'closed';
 export const SOURCE_NAMES: Record<SourceKey, string> = { p2p: 'P2P地震情報', eew: 'Wolfx 緊急地震速報', tsunami: 'Wolfx 津波情報' };
@@ -14,6 +18,8 @@ export interface RealHandlers {
   onEEW: (m: EEWMessage) => void;
   onQuake: (q: Quake) => void;
   onTsunami: (t: TsunamiInfo | null) => void;
+  /** 期限切れ・不信頼スナップショットを受信した（表示は変えない）。鮮度警告の判定用 */
+  onTsunamiKeep?: (validUntilMs: number) => void;
   onStatus: (key: SourceKey, s: ConnStatus, lastReceivedAt?: number) => void;
 }
 const toIso = (s: string) => s.replace(/\//g, '-').replace(' ', 'T') + '+09:00';
@@ -120,6 +126,19 @@ export function parseQuake551(d: any): Quake | null {
     domesticTsunami: typeof e.domesticTsunami === 'string' ? e.domesticTsunami : undefined,
   });
 }
+/** 気象庁の警報発表基準: 最大震度5弱以上（P2P の scale 値で 45 以上）。 */
+const WARNING_MIN_SCALE = 45;
+/**
+ * P2P (code 556) 電文から警報/予報を判定する（SEISMO-001）。
+ * - 最大予測震度が5弱以上 → 警報であることが確定。
+ * - それ未満 → 「最大長周期地震動階級3以上」でも警報になるが、P2P 電文からその階級は読めないため
+ *   予報とは断定できない。推測で倒さず 'unknown'（種別不明・P2P経由）とする。
+ * TODO(要仕様確認): P2P 556 に警報/予報を示すフィールド、または長周期地震動階級が存在する場合は、
+ *   仕様を確認のうえ、ここでそれを使って 'forecast' を判定すること。
+ */
+export function p2pAlertKind(maxScale: number): 'warning' | 'unknown' | 'forecast' {
+  return Number.isFinite(maxScale) && maxScale >= WARNING_MIN_SCALE ? 'warning' : 'unknown';
+}
 export function parseP2PEEW(d: any): EEWMessage | null {
   if (d?.test)
     return null;
@@ -139,16 +158,19 @@ export function parseP2PEEW(d: any): EEWMessage | null {
   const forecastAreas = parseP2PAreas(d.areas);
   const areaMax = forecastAreas ? Math.max(...Object.values(forecastAreas)) : NaN;
   const maxScale = typeof e?.maxScale === 'number' && SCALE_LABEL[e.maxScale] ? e.maxScale : areaMax;
+  const alertKind = p2pAlertKind(maxScale);
   return {
     reportNumber: serial,
     isCancel: false,
+    src: 'p2p',
     issuedAtMs,
     payload: baseQuake({
       id: eventId, eventId, originTime: new Date(t).toISOString(), epicenterName: h.reduceName || h.name || '震源要素なし',
       latitudeDeg: hasHypocenter ? h.latitude : NaN, longitudeDeg: hasHypocenter ? h.longitude : NaN,
       depthKm: hasHypocenter && known(h.depth) && h.depth >= 0 ? Math.floor(h.depth) : NaN,
       mj: hasHypocenter && known(h.magnitude) && h.magnitude > 0 ? h.magnitude : NaN,
-      hasHypocenter, method: hasHypocenter ? 'eew' : 'unknown', isForecast: false,
+      hasHypocenter, method: hasHypocenter ? 'eew' : 'unknown',
+      alertKind, isForecast: alertKind === 'unknown' ? undefined : alertKind === 'forecast',
       maxIntensityLabel: Number.isFinite(maxScale) ? SCALE_LABEL[maxScale] : undefined,
       maxIntensityValue: Number.isFinite(maxScale) ? maxScale / 10 : undefined,
       forecastAreas,
@@ -177,6 +199,7 @@ export function parseWolfxEEW(d: any): EEWMessage | null {
     reportNumber: serial,
     isCancel: false,
     isFinal: d.isFinal === true,
+    src: 'wolfx',
     issuedAtMs,
     payload: baseQuake({
       id: eventId, eventId, originTime: new Date(t).toISOString(), epicenterName: String(d.Hypocenter || '震源要素なし'),
@@ -184,7 +207,8 @@ export function parseWolfxEEW(d: any): EEWMessage | null {
       depthKm: hasHypocenter && Number.isFinite(depth) && depth >= 0 ? Math.floor(depth) : NaN,
       mj: m > 0 && !d.isAssumption ? m : NaN,
       hasHypocenter, method: hasHypocenter ? 'eew' : 'unknown',
-      isForecast: !d.isWarn, maxIntensityLabel: normShindo(d.MaxIntensity),
+      isForecast: !d.isWarn, alertKind: d.isWarn ? 'warning' : 'forecast', isAssumption: d.isAssumption === true,
+      maxIntensityLabel: normShindo(d.MaxIntensity),
       forecastAreas: parseWarnAreas(d.WarnArea),
     }),
   };
@@ -230,6 +254,8 @@ export type TsunamiUpdate = {
   kind: 'clear';
 } | {
   kind: 'keep';
+  /** keep 電文に含まれていた信頼期限（ms）。不明なら NaN。App 側の鮮度警告の基準になる（SEISMO-020） */
+  validUntilMs: number;
 };
 interface WaveLike {
   time?: unknown;
@@ -307,20 +333,24 @@ export function parseWolfxTsunami(d: any): TsunamiUpdate {
     return { kind: 'clear' };
   // Wolfx only considers the current JMA snapshot trustworthy while its
   // explicit trust flag and trust deadline are both valid. Never turn an
-  // expired/unknown snapshot into an active warning or silently keep it alive.
+  // expired/unknown snapshot into a new active warning.
+  // 期限切れ・不信頼のスナップショットでは、表示中の警報は消さず 'keep' を返す（不明を安全と扱わない）。
+  // ただし黙って生かし続けることはせず、App 側が validUntilMs＋猶予（TSUNAMI_STALE_GRACE_MS）を超えて
+  // 更新がなければ「情報の更新が止まっています」警告を重ねる（SEISMO-020）。
   const validUntil = typeof d?.validUntil === 'string' ? Date.parse(d.validUntil) : NaN;
-  if (d?.trusted !== true || !Number.isFinite(validUntil) || validUntil <= Date.now())
-    return { kind: 'keep' };
+  const keep: TsunamiUpdate = { kind: 'keep', validUntilMs: validUntil };
+  if (d?.trusted !== true || !Number.isFinite(validUntil) || validUntil <= nowMs())
+    return keep;
   if (st === 'expired' || st === 'unknown' || st === 'uninitialized')
     return { kind: 'clear' };
   if (st !== 'active' && st !== 'forecast_only')
-    return { kind: 'keep' };
+    return keep;
   const rawAreas: any[] = Array.isArray(d.areas) ? d.areas : [];
   if (rawAreas.length > 0 && rawAreas.every((a: any) => a?.level === 'cleared' || a?.level === 'none'))
     return { kind: 'clear' };
   const areas: any[] = rawAreas.filter((a: any) => LEVEL[a?.level]);
   if (areas.length === 0)
-    return { kind: 'keep' };
+    return keep;
   const topRank = Math.max(...areas.map((a) => LEVEL[a.level].rank));
   const tops = areas.filter((a) => LEVEL[a.level].rank === topRank);
   const heights = tops.map((a) => a?.maxWave?.height).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
@@ -338,6 +368,8 @@ export function parseWolfxTsunami(d: any): TsunamiUpdate {
     name: String(a?.name ?? ''),
     rank: LEVEL[a.level].rank,
     heightM: typeof a?.maxWave?.height === 'number' && Number.isFinite(a.maxWave.height) ? a.maxWave.height : NaN,
+    // 区域ごとの第1波到達予想時刻を保持する（全区域の最早時刻で上書きしない）
+    firstTime: Number.isFinite(Date.parse(a?.firstWave?.time)) ? new Date(Date.parse(a.firstWave.time)).toISOString() : undefined,
   }))
     .filter((z) => z.name)
     .sort((x, y) => y.rank - x.rank || (Number.isFinite(y.heightM) ? y.heightM : 0) - (Number.isFinite(x.heightM) ? x.heightM : 0));
@@ -346,6 +378,7 @@ export function parseWolfxTsunami(d: any): TsunamiUpdate {
     kind: 'set',
     info: {
       issuedAtMs,
+      validUntilMs: validUntil,
       label: LEVEL[tops[0].level].label,
       heightM: heights.length ? Math.max(...heights) : NaN,
       coastName: `${tops[0].name ?? ''}${areas.length > 1 ? ` ほか${areas.length - 1}区域` : ''}`,
@@ -371,33 +404,57 @@ export async function fetchJson(url: string, timeoutMs = 10000): Promise<unknown
     window.clearTimeout(timer);
   }
 }
-function openSocket(url: string, key: SourceKey, h: RealHandlers, getRetrySec: () => number, onJson: (d: any) => void, onOpenSend?: string): () => void {
+// 無通信切断（watchdog）の閾値。確認済みの heartbeat 仕様がある配信元のみ短くする。
+// Wolfx は 45 秒ごとに 'ping' を送って応答（pong）が返る前提なので 90 秒無通信は異常とみなす。
+// TODO(要仕様確認): P2P地震情報の WebSocket API が静穏時に heartbeat を送るかは未確認。
+// 確認できるまでは、静穏時（地震情報が来ない時間帯）に誤って切断しないよう閾値を大きく取る（CODE-006 / API-011）。
+export const WATCHDOG_MS: Record<SourceKey, number> = { eew: 90_000, tsunami: 90_000, p2p: 600_000 };
+const WATCHDOG_CHECK_MS = 20_000;
+const PING_MS = 45_000;
+// タイマー・世代はソケット単位に束ねる（CODE-005）。
+// 旧ソケットの遅延した onclose が、新しいソケットの ping / watchdog タイマーを消したり、
+// 余計な再接続を予約したりしないよう、onclose / onmessage は「自分が現行ソケットか」を確認する。
+export function openSocket(url: string, key: SourceKey, h: RealHandlers, getRetrySec: () => number, onJson: (d: any) => void, onOpenSend?: string): () => void {
   let ws: WebSocket | null = null;
   let stopped = false;
   let retryTimer: number | undefined;
-  let pingTimer: number | undefined;
-  let watchdogTimer: number | undefined;
-  let lastMsgAt = 0;
+  let clearCurrentTimers: () => void = () => { };
   let parseErrorRecorded = false;
   let fails = 0;
   const open = () => {
     h.onStatus(key, 'connecting');
-    ws = new WebSocket(url);
-    ws.onopen = () => {
+    const sock = new WebSocket(url);
+    ws = sock;
+    let pingTimer: number | undefined;
+    let watchdogTimer: number | undefined;
+    let lastMsgAt = Date.now();
+    let closedByWatchdog = false;
+    const clearTimers = () => {
+      window.clearInterval(pingTimer);
+      window.clearInterval(watchdogTimer);
+    };
+    clearCurrentTimers = clearTimers;
+    sock.onopen = () => {
+      if (ws !== sock)
+        return;
       fails = 0;
       lastMsgAt = Date.now();
       h.onStatus(key, 'open', Date.now());
       if (onOpenSend)
-        ws?.send(onOpenSend);
+        sock.send(onOpenSend);
       if (key !== 'p2p')
-        pingTimer = window.setInterval(() => { if (ws?.readyState === 1)
-          ws.send('ping'); }, 45000);
+        pingTimer = window.setInterval(() => { if (sock.readyState === 1)
+          sock.send('ping'); }, PING_MS);
       watchdogTimer = window.setInterval(() => {
-        if (Date.now() - lastMsgAt > 90000)
-          ws?.close();
-      }, 20000);
+        if (Date.now() - lastMsgAt > WATCHDOG_MS[key]) {
+          closedByWatchdog = true;
+          sock.close();
+        }
+      }, WATCHDOG_CHECK_MS);
     };
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (ws !== sock)
+        return;
       const raw = String(ev.data);
       if (raw.length > 1000000)
         return;
@@ -416,13 +473,14 @@ function openSocket(url: string, key: SourceKey, h: RealHandlers, getRetrySec: (
         }
       }
     };
-    ws.onerror = () => ws?.close();
-    ws.onclose = () => {
-      window.clearInterval(pingTimer);
-      window.clearInterval(watchdogTimer);
-      if (stopped)
+    sock.onerror = () => sock.close();
+    sock.onclose = () => {
+      clearTimers();
+      if (stopped || ws !== sock)
         return;
-      recordApiError(`${SOURCE_NAMES[key]} 切断`);
+      // P2P は静穏時の無通信を異常と断定できない（上記 TODO）ため、watchdog による切断は API エラーに数えない
+      if (!(key === 'p2p' && closedByWatchdog))
+        recordApiError(`${SOURCE_NAMES[key]} 切断`);
       h.onStatus(key, 'closed');
       fails += 1;
       const base = Math.max(getRetrySec(), 1);
@@ -434,8 +492,7 @@ function openSocket(url: string, key: SourceKey, h: RealHandlers, getRetrySec: (
   return () => {
     stopped = true;
     window.clearTimeout(retryTimer);
-    window.clearInterval(pingTimer);
-    window.clearInterval(watchdogTimer);
+    clearCurrentTimers();
     const cur = ws;
     if (!cur)
       return;
@@ -461,16 +518,19 @@ export async function fetchRecentP2PEEW(): Promise<EEWMessage[]> {
   }
 }
 export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () => void {
+  // Wolfx / P2P の二重配信は eewMerge の規則でマージしてから通知する（SEISMO-003）
+  const mergeEew = createEewMerger(h.onEEW);
   const seen = new Set<string>();
+  // 鮮度判定: 時計未同期時は PC 時計＋緩い窓で判定し、捨てた電文は理由付きで記録する（SEISMO-006）
   const fresh = (m: EEWMessage) => {
-    if (typeof m.issuedAtMs !== 'number' || !Number.isFinite(m.issuedAtMs))
-      return false;
-    const ageSec = (Date.now() - m.issuedAtMs) / 1000;
-    return ageSec <= MAX_EEW_AGE_SEC && ageSec >= -120;
+    const r = evaluateEewFreshness(m.issuedAtMs, nowMs(), clockSynced());
+    if (!r.ok && r.reason)
+      recordEewDiscard(r.reason, clockSynced());
+    return r.ok;
   };
   const stops = [
     openSocket(URL_WOLFX_EEW, 'eew', h, getRetrySec, (d) => { const m = parseWolfxEEW(d); if (m && fresh(m))
-      h.onEEW(m); }),
+      mergeEew('wolfx', m); }),
     openSocket(URL_WOLFX_TSUNAMI, 'tsunami', h, getRetrySec, (d) => {
       const u = parseWolfxTsunami(d);
       if (u.kind === 'set') {
@@ -478,6 +538,8 @@ export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () 
       }
       else if (u.kind === 'clear')
         h.onTsunami(null);
+      else
+        h.onTsunamiKeep?.(u.validUntilMs);
     }, 'query_jmatsunami'),
     openSocket(URL_P2P_WS, 'p2p', h, getRetrySec, (d) => {
       const id = String(d?.id ?? '');
@@ -491,7 +553,7 @@ export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () 
       if (d.code === 556) {
         const m = parseP2PEEW(d);
         if (m && fresh(m))
-          h.onEEW(m);
+          mergeEew('p2p', m);
       }
       else if (d.code === 551) {
         const q = parseQuake551(d);
@@ -506,7 +568,7 @@ export function connectRealtime(h: RealHandlers, getRetrySec: () => number): () 
       return;
     for (const m of list)
       if (fresh(m))
-        h.onEEW(m);
+        mergeEew('p2p', m);
   });
   return () => { closed = true; stops.forEach((s) => s()); };
 }
@@ -521,6 +583,21 @@ export async function fetchRealHistory(limit: number): Promise<Quake[]> {
     recordApiError('P2P 地震履歴 取得失敗');
     return [];
   }
+}
+// 履歴の再取得結果を、いま画面にある履歴（WebSocket 新着を含む）へマージする（CODE-003）。
+// 再取得の完了までに届いた新着を上書きで失わないよう、setHistory には関数型更新でこれを渡す。
+// 新着（prev）を先に並べて dedupe し、発生時刻の新しい順に並べ直す。
+export function mergeHistory(prev: Quake[], fetched: Quake[], limit: number): Quake[] {
+  const t = (q: Quake) => {
+    const v = Date.parse(String(q.originTime).replace(/\//g, '-'));
+    return Number.isFinite(v) ? v : -Infinity;
+  };
+  const merged = dedupeByOrigin([...prev, ...fetched]);
+  return merged
+    .map((q, i) => ({ q, i }))
+    .sort((a, b) => (t(b.q) - t(a.q)) || a.i - b.i)
+    .map((x) => x.q)
+    .slice(0, limit);
 }
 export function dedupeByOrigin(list: Quake[]): Quake[] {
   const out: Quake[] = [];
